@@ -1,0 +1,26 @@
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+*.iml
+.idea/
+
+# Windows build output
+project/task_schedule/windows/flutter/ephemeral/
+
+# Editor
+.vscode/
+*.swp
+
+# OS
+Thumbs.db
+Desktop.ini
+
+# drawio backups
+sketch map/.$*
+
+# Scratch screenshots used during manual verification
+_*.png
+_*.tasks

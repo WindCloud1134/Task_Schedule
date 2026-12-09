@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Task Schedule</title>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#35356A"/>
+  <rect x="25" y="30" width="10" height="4" fill="#A4ACDF"/>
+  <rect x="31" y="19" width="4" height="26" rx="2" fill="#A4ACDF"/>
+  <rect x="31" y="19" width="10" height="4" rx="2" fill="#A4ACDF"/>
+  <rect x="31" y="41" width="10" height="4" rx="2" fill="#A4ACDF"/>
+  <rect x="11" y="25" width="16" height="14" rx="4" fill="#FFFFFF"/>
+  <rect x="39" y="14" width="14" height="14" rx="4" fill="#E2E6FF"/>
+  <rect x="39" y="36" width="14" height="14" rx="4" fill="#E2E6FF"/>
+</svg>
