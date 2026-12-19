@@ -14,8 +14,6 @@ namespace {
 // Name of the named mutex used to detect another running instance.
 constexpr const wchar_t kSingleInstanceMutexName[] =
     L"Local\\TaskSchedule.SingleInstance";
-// Class registered by win32_window.cpp for every top-level app window.
-constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 // Returns true when this process is the primary instance. Ownership of the
 // mutex is intentionally never released: the OS drops it when the process
@@ -41,7 +39,7 @@ bool IsPrimaryInstance() {
 // "Task Schedule - <file>" as soon as the first document opens, after which a
 // second instance could never find the running window and would start a
 // duplicate process instead of focusing the first one.
-void ActivatePrimaryInstance() {
+void ActivatePrimaryInstance(std::vector<std::string>& arguments) {
   HWND window = nullptr;
   for (int attempt = 0; attempt < 100 && window == nullptr; ++attempt) {
     window = ::FindWindowW(kWindowClassName, nullptr);
@@ -61,6 +59,17 @@ void ActivatePrimaryInstance() {
   // FlutterWindow::MessageHandler); a background process is not always allowed
   // to steal the foreground, so it is worth asking it to try again.
   ::PostMessageW(window, kActivateWindowMessage, 0, 0);
+  for (auto& argument : arguments) {
+    if (argument.empty() || argument.front() == '-' ||
+        argument.size() > kMaxOpenFilePathBytes) {
+      continue;
+    }
+    COPYDATASTRUCT message{kOpenFileMessage,
+                           static_cast<DWORD>(argument.size()), argument.data()};
+    ::SendMessageTimeoutW(window, WM_COPYDATA, 0,
+                          reinterpret_cast<LPARAM>(&message),
+                          SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, nullptr);
+  }
 }
 
 // Flutter's Windows Release API cannot select the software compositor
@@ -162,20 +171,21 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  // OLE initializes the COM apartment and enables Explorer file drops.
+  if (FAILED(::OleInitialize(nullptr))) {
+    return EXIT_FAILURE;
+  }
 
-  // Single instance: a second launch focuses the first window and exits.
+  std::vector<std::string> command_line_arguments = GetCommandLineArguments();
+  // A second launch forwards its file arguments to the running window.
   if (!IsPrimaryInstance()) {
-    ActivatePrimaryInstance();
-    ::CoUninitialize();
+    ActivatePrimaryInstance(command_line_arguments);
+    ::OleUninitialize();
     return EXIT_SUCCESS;
   }
 
   flutter::DartProject project(L"data");
 
-  std::vector<std::string> command_line_arguments = GetCommandLineArguments();
   const bool impeller = std::find(command_line_arguments.begin(),
                                   command_line_arguments.end(),
                                   "--enable-impeller") != command_line_arguments.end();
@@ -199,6 +209,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   {
     ScopedSoftwareCompositor compositor(software_rendering);
     if (!window.Create(L"Task Schedule", origin, size)) {
+      window.Destroy();
+      ::OleUninitialize();
       return EXIT_FAILURE;
     }
   }
@@ -206,7 +218,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {
-    ::TranslateMessage(&msg);
+    // Dispatch Alt+Enter to Flutter without generating WM_SYSCHAR, which
+    // Windows treats as an unmatched menu mnemonic and beeps for.
+    const bool alt_enter =
+        msg.message == WM_SYSKEYDOWN && msg.wParam == VK_RETURN &&
+        (HIWORD(msg.lParam) & KF_ALTDOWN) != 0 &&
+        ::GetParent(msg.hwnd) == window.GetHandle();
+    if (!alt_enter) {
+      ::TranslateMessage(&msg);
+    }
     ::DispatchMessage(&msg);
   }
 
@@ -214,6 +234,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // the view while the window can still safely handle reentrant messages and
   // before uninitializing COM.
   window.Destroy();
-  ::CoUninitialize();
+  ::OleUninitialize();
   return EXIT_SUCCESS;
 }

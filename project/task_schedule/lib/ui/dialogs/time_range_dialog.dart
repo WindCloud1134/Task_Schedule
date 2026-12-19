@@ -3,6 +3,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../model/task_node.dart';
 
 /// Shows the time editor for [node] and returns the new window, or null when
@@ -70,7 +71,7 @@ class _TimeRangeDialogState extends State<_TimeRangeDialog> {
       initialDate: DateTime(2000, initial.month, initial.day),
       firstDate: DateTime(2000),
       lastDate: DateTime(2000, 12, 31),
-      helpText: isStart ? 'Start date' : 'End date',
+      helpText: isStart ? context.tr('Start date') : context.tr('End date'),
     );
     if (picked == null || !mounted) {
       return;
@@ -134,38 +135,43 @@ class _TimeRangeDialogState extends State<_TimeRangeDialog> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: const Text('Task time', style: TextStyle(fontSize: 16)),
+      title: Text(context.tr('Task time'), style: TextStyle(fontSize: 16)),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            'Pick a date for each end. Hours and minutes are optional.',
+            context.tr(
+              'Pick a date for each end. Hours and minutes are optional.',
+            ),
             style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
           ),
           const SizedBox(height: 12),
-          _endEditor('Start', isStart: true),
+          _endEditor(context.tr('Start'), isStart: true),
           const SizedBox(height: 10),
-          _endEditor('End', isStart: false),
+          _endEditor(context.tr('End'), isStart: false),
           if (_error case final error?) ...<Widget>[
             const SizedBox(height: 10),
             SizedBox(
               width: 384,
               child: Semantics(
                 liveRegion: true,
-                child: Text(error, style: TextStyle(color: colors.error)),
+                child: Text(
+                  context.language.errorMessage(error),
+                  style: TextStyle(color: colors.error),
+                ),
               ),
             ),
           ],
         ],
       ),
       actions: <Widget>[
-        TextButton(onPressed: _clear, child: const Text('Clear')),
+        TextButton(onPressed: _clear, child: Text(context.tr('Clear'))),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(context.tr('Cancel')),
         ),
-        FilledButton(onPressed: _submit, child: const Text('OK')),
+        FilledButton(onPressed: _submit, child: Text(context.tr('OK'))),
       ],
     );
   }
@@ -185,7 +191,7 @@ class _TimeRangeDialogState extends State<_TimeRangeDialog> {
             onPressed: () => _pickDate(isStart: isStart),
             child: Text(
               value == null
-                  ? 'Pick date'
+                  ? context.tr('Pick date')
                   : '${value.date.month}/${value.date.day}',
               style: const TextStyle(fontSize: 13),
             ),
@@ -220,7 +226,9 @@ class _TimeRangeDialogState extends State<_TimeRangeDialog> {
         if (value != null) ...<Widget>[
           const SizedBox(width: 4),
           IconButton(
-            tooltip: 'Clear ${label.toLowerCase()}',
+            tooltip: context.isChinese
+                ? '清除$label时间'
+                : 'Clear ${label.toLowerCase()}',
             iconSize: 16,
             onPressed: () => _updateEnd(isStart, null),
             icon: const Icon(Icons.close),

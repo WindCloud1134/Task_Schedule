@@ -4,6 +4,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../app_language.dart';
 import '../app_palette.dart';
 import '../app_theme.dart';
 
@@ -130,7 +131,7 @@ class _ZoomControlState extends State<ZoomControl> {
         children: <Widget>[
           _segmentButton(
             icon: Icons.add,
-            tooltip: 'Zoom in',
+            tooltip: context.tr('Zoom in'),
             enabled: canZoomIn,
             onPressed: widget.onZoomIn,
             first: true,
@@ -140,7 +141,7 @@ class _ZoomControlState extends State<ZoomControl> {
           _divider(),
           _segmentButton(
             icon: Icons.remove,
-            tooltip: 'Zoom out',
+            tooltip: context.tr('Zoom out'),
             enabled: canZoomOut,
             onPressed: widget.onZoomOut,
             first: false,
@@ -165,7 +166,7 @@ class _ZoomControlState extends State<ZoomControl> {
 
     if (!_editing) {
       return Tooltip(
-        message: 'Click to set zoom',
+        message: context.tr('Click to set zoom'),
         waitDuration: const Duration(milliseconds: 600),
         child: InkWell(
           onTap: _beginEditing,
@@ -204,7 +205,7 @@ class _ZoomControlState extends State<ZoomControl> {
           ],
           keyboardType: TextInputType.number,
           style: style,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             isDense: true,
             contentPadding: EdgeInsets.zero,
             border: InputBorder.none,

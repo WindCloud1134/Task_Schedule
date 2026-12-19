@@ -3,10 +3,12 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 
 import '../model/task_document.dart';
+import 'task_file_protection.dart';
 
 /// File type filter for `.tasks` documents.
 const XTypeGroup kTasksTypeGroup = XTypeGroup(
@@ -31,11 +33,27 @@ class TaskFileException implements Exception {
 class TaskFileService {
   const TaskFileService();
 
-  /// Writes [document] to [path] as UTF-8 JSON.
+  /// Encodes [document] as portable binary data before writing it to disk.
   Future<void> save(String path, TaskDocument document) async {
-    final file = File(path);
+    final encoded = encodeTaskFile(utf8.encode(document.toJsonString()));
+    final destination = await FileSystemEntity.isLink(path)
+        ? await File(path).resolveSymbolicLinks()
+        : path;
+    final file = File(destination).absolute;
     await file.parent.create(recursive: true);
-    await file.writeAsString(document.toJsonString(), encoding: utf8);
+    final staging = await file.parent.createTemp('.task-schedule-save-');
+    final temporary = File('${staging.path}${Platform.pathSeparator}document');
+    try {
+      await temporary.writeAsBytes(encoded, flush: true);
+      await temporary.rename(file.path);
+    } finally {
+      try {
+        if (await temporary.exists()) await temporary.delete();
+        await staging.delete();
+      } on FileSystemException {
+        // A cleanup failure does not change the outcome of the file write.
+      }
+    }
   }
 
   /// Reads and parses the document stored at [path].
@@ -43,19 +61,56 @@ class TaskFileService {
   /// A damaged file surfaces as a [TaskFileException] carrying the reason, so
   /// the UI can report it instead of failing silently.
   Future<TaskDocument> load(String path) async {
-    final String contents;
+    final bytes = await _read(path);
     try {
-      contents = await File(path).readAsString(encoding: utf8);
-    } on FileSystemException catch (error) {
-      throw TaskFileException('Cannot read "$path": ${error.message}');
-    }
-    try {
-      return TaskDocument.parse(contents);
+      if (_looksLikeLegacyJson(bytes)) {
+        throw const FormatException(
+          'File integrity check unavailable for plaintext. To migrate an old '
+          'file, use File > Import > Legacy Task File.',
+        );
+      }
+      return TaskDocument.parse(utf8.decode(decodeTaskFile(bytes)));
     } on FormatException catch (error) {
       throw TaskFileException(
         '"$path" is not a valid Task Schedule file: ${error.message}',
       );
     }
+  }
+
+  /// Loads an old unprotected JSON document for explicit migration.
+  Future<TaskDocument> loadLegacy(String path) async {
+    final bytes = await _read(path);
+    try {
+      return TaskDocument.parse(utf8.decode(bytes));
+    } on FormatException catch (error) {
+      throw TaskFileException(
+        '"$path" is not a valid legacy task file: ${error.message}',
+      );
+    }
+  }
+
+  Future<Uint8List> _read(String path) async {
+    try {
+      return await File(path).readAsBytes();
+    } on FileSystemException catch (error) {
+      throw TaskFileException('Cannot read "$path": ${error.message}');
+    }
+  }
+
+  bool _looksLikeLegacyJson(Uint8List bytes) {
+    var offset =
+        bytes.length >= 3 &&
+            bytes[0] == 0xEF &&
+            bytes[1] == 0xBB &&
+            bytes[2] == 0xBF
+        ? 3
+        : 0;
+    while (offset < bytes.length &&
+        (bytes[offset] == 0x20 ||
+            (bytes[offset] >= 9 && bytes[offset] <= 13))) {
+      offset++;
+    }
+    return offset < bytes.length && bytes[offset] == 0x7B;
   }
 
   /// Shows the system open dialog. Returns null when the user cancels.

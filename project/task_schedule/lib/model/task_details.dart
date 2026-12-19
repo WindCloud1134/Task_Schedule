@@ -79,6 +79,29 @@ class TaskDetails {
     deliverable,
   );
 
+  /// Applies an undo or redo without overwriting unrelated edits in another tab.
+  TaskDetails restoreChangedFields(
+    TaskDetails saved,
+    TaskDetails before,
+    TaskDetails after,
+  ) {
+    final sameNote =
+        before.note == after.note &&
+        _sameItems(before.noteSpans, after.noteSpans);
+    return TaskDetails._(
+      sameNote ? note : saved.note,
+      sameNote ? noteSpans : saved.noteSpans,
+      _sameItems(before.websites, after.websites) ? websites : saved.websites,
+      _sameItems(before.fileLinks, after.fileLinks)
+          ? fileLinks
+          : saved.fileLinks,
+      before.style == after.style ? style : saved.style,
+      before.owner == after.owner ? owner : saved.owner,
+      before.priority == after.priority ? priority : saved.priority,
+      before.deliverable == after.deliverable ? deliverable : saved.deliverable,
+    );
+  }
+
   Map<String, Object> toJson() => {
     if (note.isNotEmpty) 'note': note,
     if (noteSpans.isNotEmpty)

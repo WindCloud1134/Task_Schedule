@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../model/task_node.dart';
 import '../task_status_style.dart';
 
@@ -19,7 +20,7 @@ Future<TaskStatusChange?> showTaskStatusDialog(
   return showDialog<TaskStatusChange>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('Set Task Status'),
+      title: Text(context.tr('Set Task Status')),
       scrollable: true,
       content: SizedBox(
         width: 300,
@@ -29,17 +30,13 @@ Future<TaskStatusChange?> showTaskStatusDialog(
           children: [
             DropdownButtonFormField<int>(
               initialValue: selected,
-              decoration: const InputDecoration(labelText: 'Status'),
+              decoration: InputDecoration(labelText: context.tr('Status')),
               items: [
-                const DropdownMenuItem(value: -1, child: Text('No Status')),
+                const DropdownMenuItem(value: -1, child: TaskStatusLabel(null)),
                 for (final status in TaskStatus.values)
                   DropdownMenuItem(
                     value: status.index,
-                    child: Row(
-                      spacing: 8,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [TaskStatusIcon(status), Text(status.label)],
-                    ),
+                    child: TaskStatusLabel(status),
                   ),
               ],
               onChanged: (value) => selected = value ?? -1,
@@ -48,7 +45,7 @@ Future<TaskStatusChange?> showTaskStatusDialog(
               initialValue: followTime,
               builder: (field) => CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Follow Task Time'),
+                title: Text(context.tr('Follow Task Time')),
                 value: field.value ?? false,
                 onChanged: (value) {
                   followTime = value ?? false;
@@ -59,19 +56,19 @@ Future<TaskStatusChange?> showTaskStatusDialog(
             DropdownButtonFormField<TaskStatusScope>(
               isExpanded: true,
               initialValue: scope,
-              decoration: const InputDecoration(labelText: 'Apply To'),
-              items: const [
+              decoration: InputDecoration(labelText: context.tr('Apply To')),
+              items: [
                 DropdownMenuItem(
                   value: TaskStatusScope.taskOnly,
-                  child: Text('This Task Only'),
+                  child: Text(context.tr('This Task Only')),
                 ),
                 DropdownMenuItem(
                   value: TaskStatusScope.directChildren,
-                  child: Text('This Task and Direct Subtasks'),
+                  child: Text(context.tr('This Task and Direct Subtasks')),
                 ),
                 DropdownMenuItem(
                   value: TaskStatusScope.allDescendants,
-                  child: Text('This Task and All Descendants'),
+                  child: Text(context.tr('This Task and All Descendants')),
                 ),
               ],
               onChanged: (value) => scope = value ?? TaskStatusScope.taskOnly,
@@ -82,7 +79,7 @@ Future<TaskStatusChange?> showTaskStatusDialog(
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(context.tr('Cancel')),
         ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop((
@@ -90,7 +87,7 @@ Future<TaskStatusChange?> showTaskStatusDialog(
             scope: scope,
             followTime: followTime,
           )),
-          child: const Text('Apply'),
+          child: Text(context.tr('Apply')),
         ),
       ],
     ),

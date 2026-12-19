@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../model/task_details.dart';
 import '../../services/task_link_service.dart';
 import '../app_palette.dart';
@@ -10,6 +11,7 @@ Future<void> showTaskPreview(
   BuildContext context,
   TaskTool tool,
   TaskDetails details,
+  ValueChanged<TaskDetails> onChanged,
 ) {
   final badge = context.findRenderObject()! as RenderBox;
   final anchor = badge.localToGlobal(Offset.zero) & badge.size;
@@ -17,7 +19,7 @@ Future<void> showTaskPreview(
     context: context,
     barrierColor: Colors.transparent,
     barrierDismissible: true,
-    barrierLabel: 'Dismiss preview',
+    barrierLabel: context.tr('Dismiss preview'),
     transitionDuration: Duration.zero,
     pageBuilder: (_, _, _) => LayoutBuilder(
       builder: (context, constraints) {
@@ -40,7 +42,11 @@ Future<void> showTaskPreview(
                 constraints: BoxConstraints(
                   maxHeight: (showBelow ? below : above).clamp(0.0, 300.0),
                 ),
-                child: _TaskPreview(tool: tool, details: details),
+                child: _TaskPreview(
+                  tool: tool,
+                  details: details,
+                  onChanged: onChanged,
+                ),
               ),
             ),
           ],
@@ -51,16 +57,24 @@ Future<void> showTaskPreview(
 }
 
 class _TaskPreview extends StatefulWidget {
-  const _TaskPreview({required this.tool, required this.details});
+  const _TaskPreview({
+    required this.tool,
+    required this.details,
+    required this.onChanged,
+  });
 
   final TaskTool tool;
   final TaskDetails details;
+  final ValueChanged<TaskDetails> onChanged;
 
   @override
   State<_TaskPreview> createState() => _TaskPreviewState();
 }
 
 class _TaskPreviewState extends State<_TaskPreview> {
+  late TaskDetails _details = widget.details;
+  bool get _websites => widget.tool == TaskTool.websites;
+  List<String> get _links => _websites ? _details.websites : _details.fileLinks;
   late final _note = widget.tool == TaskTool.note
       ? TaskNoteController(widget.details.note, widget.details.noteSpans)
       : null;
@@ -73,12 +87,82 @@ class _TaskPreviewState extends State<_TaskPreview> {
   }
 
   Future<void> _open(String link) async {
-    final opened = await openTaskLink(
-      link,
-      website: widget.tool == TaskTool.websites,
+    final opened = await openTaskLink(link, website: _websites);
+    if (mounted && _links.contains(link)) {
+      setState(
+        () => _error = opened
+            ? null
+            : context.isChinese
+            ? '无法打开 $link'
+            : 'Could not open $link',
+      );
+    }
+  }
+
+  Future<void> _edit() async {
+    final result = await showTaskTool(context, widget.tool, _details);
+    if (!mounted || result == null) return;
+    widget.onChanged(result);
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _remove(int index) async {
+    final link = _links[index];
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          _websites
+              ? context.tr('Remove website?')
+              : context.tr('Remove file link?'),
+        ),
+        scrollable: true,
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 12,
+            children: [
+              Text(link),
+              if (!_websites)
+                Text(
+                  context.tr(
+                    'Only the link will be removed from the task. The file or folder will stay on disk.',
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(context.tr('Cancel')),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(context.tr('Remove')),
+          ),
+        ],
+      ),
     );
-    if (mounted) {
-      setState(() => _error = opened ? null : 'Could not open $link');
+    if (!mounted || confirmed != true) return;
+    final remaining = _links.toList()..removeAt(index);
+    final updated = _websites
+        ? _details.copyWith(websites: remaining)
+        : _details.copyWith(fileLinks: remaining);
+    widget.onChanged(updated);
+    if (remaining.isEmpty) {
+      Navigator.of(context).pop();
+    } else {
+      setState(() {
+        _details = updated;
+        _error = null;
+      });
     }
   }
 
@@ -87,9 +171,6 @@ class _TaskPreviewState extends State<_TaskPreview> {
     final colors = AppColors.of(context);
     final theme = Theme.of(context);
     final note = _note;
-    final links = widget.tool == TaskTool.websites
-        ? widget.details.websites
-        : widget.details.fileLinks;
     return Material(
       elevation: 6,
       shadowColor: colors.shadow,
@@ -113,13 +194,23 @@ class _TaskPreviewState extends State<_TaskPreview> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      widget.tool.label,
+                      context.tr(widget.tool.label),
                       style: theme.textTheme.titleSmall,
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor: colors.selection,
+                    ),
+                    onPressed: _edit,
+                    child: Text(
+                      note == null ? context.tr('Add') : context.tr('Edit'),
                     ),
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
-                    tooltip: 'Close preview',
+                    tooltip: context.tr('Close preview'),
                     icon: const Icon(Icons.close, size: 17),
                     onPressed: () => Navigator.of(context).pop(),
                   ),
@@ -141,7 +232,7 @@ class _TaskPreviewState extends State<_TaskPreview> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        for (final link in links)
+                        for (final (index, link) in _links.indexed)
                           ListTile(
                             dense: true,
                             contentPadding: EdgeInsets.zero,
@@ -153,13 +244,26 @@ class _TaskPreviewState extends State<_TaskPreview> {
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                            trailing: IconButton(
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.open_in_new, size: 17),
-                              tooltip: widget.tool == TaskTool.websites
-                                  ? 'Open website'
-                                  : 'Open file',
-                              onPressed: () => _open(link),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.open_in_new, size: 17),
+                                  tooltip: _websites
+                                      ? context.tr('Open website')
+                                      : context.tr('Open file or folder'),
+                                  onPressed: () => _open(link),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.close, size: 17),
+                                  tooltip: _websites
+                                      ? context.tr('Remove website')
+                                      : context.tr('Remove file link'),
+                                  onPressed: () => _remove(index),
+                                ),
+                              ],
                             ),
                             onTap: () => _open(link),
                           ),

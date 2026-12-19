@@ -72,7 +72,8 @@ void main() {
     test('each session keeps its own zoom', () {
       final first = workspace.active!;
       first.setZoom(2.0);
-      final second = workspace.newDocument();
+      final related = workspace.addDependencyToActive()!;
+      final second = workspace.openDependency(related.mainTask.id)!;
       expect(second.zoom, 1.0);
       expect(first.zoom, 2.0);
     });

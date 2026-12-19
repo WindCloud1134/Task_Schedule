@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../model/task_document.dart';
 import '../../model/task_node.dart';
 import '../task_status_style.dart';
@@ -9,7 +10,7 @@ typedef TaskMatch = ({TaskDocument tree, String id, String title, String path});
 Future<TaskMatch?> showTaskFinder(
   BuildContext context,
   TaskDocument document, {
-  TaskStatus? status,
+  ({TaskStatus? status})? statusFilter,
 }) {
   final matches = <TaskMatch>[];
   final now = DateTime.now();
@@ -21,8 +22,9 @@ Future<TaskMatch?> showTaskFinder(
     TaskTimeRange inherited,
   ) {
     final range = node.timeRange.withFallback(inherited);
-    if (status == null ||
-        node.effectiveStatusAt(now, effectiveTimeRange: range) == status) {
+    if (statusFilter == null ||
+        node.effectiveStatusAt(now, effectiveTimeRange: range) ==
+            statusFilter.status) {
       matches.add((tree: tree, id: node.id, title: node.title, path: path));
     }
     final childPath = path.isEmpty ? node.title : '$path / ${node.title}';
@@ -41,7 +43,7 @@ Future<TaskMatch?> showTaskFinder(
     }
   }
 
-  if (status == null) {
+  if (statusFilter == null) {
     visitTree(document, '');
   } else {
     visitNode(document, document.mainTask, '', const TaskTimeRange());
@@ -49,7 +51,7 @@ Future<TaskMatch?> showTaskFinder(
     for (final related in document.dependencies) {
       final node = related.mainTask;
       if (node.effectiveStatusAt(now, effectiveTimeRange: node.timeRange) ==
-          status) {
+          statusFilter.status) {
         matches.add((
           tree: related,
           id: node.id,
@@ -70,7 +72,9 @@ Future<TaskMatch?> showTaskFinder(
             .toList(growable: false);
         void open(TaskMatch match) => Navigator.of(context).pop(match);
         return AlertDialog(
-          title: Text(status?.label ?? 'Find Task'),
+          title: statusFilter == null
+              ? Text(context.tr('Find Task'))
+              : TaskStatusLabel(statusFilter.status),
           content: SizedBox(
             width: 480,
             height: 360,
@@ -78,9 +82,9 @@ Future<TaskMatch?> showTaskFinder(
               children: [
                 TextField(
                   autofocus: true,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     prefixIcon: Icon(Icons.search),
-                    hintText: 'Search task titles',
+                    hintText: context.tr('Search task titles'),
                   ),
                   onChanged: (value) =>
                       update(() => query = value.trim().toLowerCase()),
@@ -91,7 +95,7 @@ Future<TaskMatch?> showTaskFinder(
                 const SizedBox(height: 8),
                 Expanded(
                   child: results.isEmpty
-                      ? const Center(child: Text('No matching tasks'))
+                      ? Center(child: Text(context.tr('No matching tasks')))
                       : ListView.builder(
                           itemCount: results.length,
                           itemBuilder: (context, index) {
@@ -112,7 +116,7 @@ Future<TaskMatch?> showTaskFinder(
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Close'),
+              child: Text(context.tr('Close')),
             ),
           ],
         );

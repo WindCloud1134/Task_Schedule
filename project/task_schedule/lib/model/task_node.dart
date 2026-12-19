@@ -274,11 +274,12 @@ class TaskNode {
   TaskTimeStatus? timeStatusAt(DateTime localTime) =>
       timeRange.statusAt(localTime);
 
-  /// Returns a deep copy, optionally with a freshly generated id.
+  /// Deep-copies the current children unless a replacement list is supplied.
   TaskNode copyWith({
     String? id,
     String? title,
     bool? collapsed,
+    List<TaskNode>? children,
     DateTime? start,
     DateTime? end,
   }) {
@@ -294,7 +295,8 @@ class TaskNode {
       startPrecision: start == null ? startPrecision : TaskTimePrecision.minute,
       endPrecision: end == null ? endPrecision : TaskTimePrecision.minute,
       details: details,
-      children: children.map((child) => child.deepCopy()).toList(),
+      children:
+          children ?? this.children.map((child) => child.deepCopy()).toList(),
     );
   }
 

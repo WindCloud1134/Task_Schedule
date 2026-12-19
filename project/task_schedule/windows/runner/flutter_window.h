@@ -3,6 +3,8 @@
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
 
 #include <memory>
 
@@ -11,6 +13,8 @@
 // Posted by a second instance to ask the running window to come forward.
 // Defined here so both main.cpp and flutter_window.cpp agree on the value.
 constexpr UINT kActivateWindowMessage = WM_APP + 1;
+constexpr ULONG_PTR kOpenFileMessage = 1;
+constexpr DWORD kMaxOpenFilePathBytes = 3 * 32767;
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -35,6 +39,13 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+  HWND drop_view_ = nullptr;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      file_activation_;
+  flutter::EncodableList pending_file_paths_;
+  bool file_activation_ready_ = false;
+
+  void OpenFile(std::string path);
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

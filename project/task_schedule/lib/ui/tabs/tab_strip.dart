@@ -5,6 +5,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../app_language.dart';
 import '../../services/save_prompt.dart';
 import '../../state/document_session.dart';
 import '../../state/workspace_controller.dart';
@@ -13,6 +14,14 @@ import '../app_palette.dart';
 /// Height of the tab bar.
 const double kTabBarHeight = 40;
 const double _tabWidth = 160;
+
+String _tabLabel(BuildContext context, DocumentSession session) {
+  if (session.filePath != null ||
+      !identical(session.document, session.file.root)) {
+    return session.tabLabel;
+  }
+  return context.tr('Untitled') + (session.dirty ? ' *' : '');
+}
 
 /// Bottom tab strip listing every open document.
 class TabStrip extends StatefulWidget {
@@ -73,7 +82,7 @@ class _TabStripState extends State<TabStrip> {
               ),
               if (needsOverflow)
                 PopupMenuButton<int>(
-                  tooltip: 'Show all tabs',
+                  tooltip: context.tr('Show all tabs'),
                   icon: const Icon(Icons.keyboard_arrow_down, size: 18),
                   padding: EdgeInsets.zero,
                   itemBuilder: (context) => <PopupMenuEntry<int>>[
@@ -81,7 +90,7 @@ class _TabStripState extends State<TabStrip> {
                       PopupMenuItem<int>(
                         value: i,
                         child: Text(
-                          sessions[i].tabLabel,
+                          _tabLabel(context, sessions[i]),
                           style: const TextStyle(fontSize: 13),
                         ),
                       ),
@@ -135,7 +144,7 @@ class _Tab extends StatelessWidget {
             children: <Widget>[
               Expanded(
                 child: Text(
-                  session.tabLabel,
+                  _tabLabel(context, session),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -153,7 +162,7 @@ class _Tab extends StatelessWidget {
                   padding: EdgeInsets.zero,
                   color: colors.icon,
                   hoverColor: colors.selection.withValues(alpha: 0.1),
-                  tooltip: 'Close',
+                  tooltip: context.tr('Close'),
                   icon: const Icon(Icons.close),
                   onPressed: onClose,
                 ),
@@ -178,7 +187,10 @@ class _Tab extends StatelessWidget {
             color: colors.selectedFill,
             borderRadius: BorderRadius.circular(9),
           ),
-          child: Text(session.tabLabel, style: const TextStyle(fontSize: 13)),
+          child: Text(
+            _tabLabel(context, session),
+            style: const TextStyle(fontSize: 13),
+          ),
         ),
       ),
       child: DragTarget<int>(
@@ -186,20 +198,22 @@ class _Tab extends StatelessWidget {
         onAcceptWithDetails: (details) =>
             onReorder(details.data, details.data < index ? index + 1 : index),
         builder: (context, candidates, rejected) {
-          return Container(
+          return SizedBox(
             width: _tabWidth,
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            decoration: BoxDecoration(
-              border: Border(
-                left: BorderSide(
-                  color: candidates.isEmpty
-                      ? Colors.transparent
-                      : colors.selection,
-                  width: 2,
-                ),
-              ),
+            child: Stack(
+              fit: StackFit.passthrough,
+              children: [
+                Padding(padding: const EdgeInsets.only(right: 4), child: tab),
+                if (candidates.isNotEmpty)
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: 2,
+                    child: ColoredBox(color: colors.selection),
+                  ),
+              ],
             ),
-            child: tab,
           );
         },
       ),

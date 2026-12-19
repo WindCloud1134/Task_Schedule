@@ -1,6 +1,7 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../model/task_details.dart';
 import '../../services/task_link_service.dart';
 import '../app_palette.dart';
@@ -61,7 +62,7 @@ Future<TaskStyle?> _pickStyle(BuildContext context, TaskStyle current) {
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, setState) => AlertDialog(
-        title: const Text('Task Style'),
+        title: Text(context.tr('Task Style')),
         scrollable: true,
         content: SizedBox(
           width: 300,
@@ -78,7 +79,9 @@ Future<TaskStyle?> _pickStyle(BuildContext context, TaskStyle current) {
                 for (final style in TaskStyle.values)
                   RadioListTile<TaskStyle>(
                     value: style,
-                    title: Text(taskStylePreset(style)?.label ?? 'Use Theme'),
+                    title: Text(
+                      context.tr(taskStylePreset(style)?.label ?? 'Use Theme'),
+                    ),
                     secondary: CircleAvatar(
                       radius: 9,
                       backgroundColor:
@@ -94,11 +97,11 @@ Future<TaskStyle?> _pickStyle(BuildContext context, TaskStyle current) {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+            child: Text(context.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, draft),
-            child: const Text('Apply'),
+            child: Text(context.tr('Apply')),
           ),
         ],
       ),
@@ -124,7 +127,13 @@ class _TaskLinksDialogState extends State<_TaskLinksDialog> {
   Future<void> _open(String link) async {
     final opened = await openTaskLink(link, website: _websites);
     if (mounted) {
-      setState(() => _error = opened ? null : 'Could not open $link');
+      setState(
+        () => _error = opened
+            ? null
+            : context.isChinese
+            ? '无法打开 $link'
+            : 'Could not open $link',
+      );
     }
   }
 
@@ -142,7 +151,11 @@ class _TaskLinksDialogState extends State<_TaskLinksDialog> {
         }
 
         return AlertDialog(
-          title: Text(index == null ? 'Add Website' : 'Edit Website'),
+          title: Text(
+            index == null
+                ? context.tr('Add Website')
+                : context.tr('Edit Website'),
+          ),
           content: SizedBox(
             width: 380,
             child: Form(
@@ -150,13 +163,13 @@ class _TaskLinksDialogState extends State<_TaskLinksDialog> {
               child: TextFormField(
                 initialValue: original,
                 autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Website URL',
+                decoration: InputDecoration(
+                  labelText: context.tr('Website URL'),
                   hintText: 'https://example.com',
                 ),
                 validator: (value) =>
                     TaskDetails.parseWebsite(value ?? '') == null
-                    ? 'Enter an HTTP or HTTPS address.'
+                    ? context.tr('Enter an HTTP or HTTPS address.')
                     : null,
                 onChanged: (value) => draft = value,
                 onFieldSubmitted: (_) => submit(),
@@ -166,11 +179,13 @@ class _TaskLinksDialogState extends State<_TaskLinksDialog> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
+              child: Text(context.tr('Cancel')),
             ),
             FilledButton(
               onPressed: submit,
-              child: Text(index == null ? 'Add' : 'Update'),
+              child: Text(
+                index == null ? context.tr('Add') : context.tr('Update'),
+              ),
             ),
           ],
         );
@@ -188,30 +203,38 @@ class _TaskLinksDialogState extends State<_TaskLinksDialog> {
     }
   }
 
-  Future<void> _addFiles() async {
+  Future<void> _addFiles() => _pickLocalLinks(
+    () async => (await openFiles()).map((file) => file.path),
+    context.tr('Could not open the file picker.'),
+  );
+
+  Future<void> _addFolder() => _pickLocalLinks(() async {
+    final folder = await getDirectoryPath();
+    return [?folder];
+  }, context.tr('Could not open the folder picker.'));
+
+  Future<void> _pickLocalLinks(
+    Future<Iterable<String>> Function() pick,
+    String error,
+  ) async {
     try {
-      final files = await openFiles();
-      if (mounted && files.isNotEmpty) {
-        setState(() {
-          _error = null;
-          for (final file in files) {
-            if (!_links.contains(file.path)) {
-              _links.add(file.path);
-            }
-          }
-        });
-      }
+      final paths = await pick();
+      if (!mounted || paths.isEmpty) return;
+      setState(() {
+        _error = null;
+        for (final path in paths) {
+          if (!_links.contains(path)) _links.add(path);
+        }
+      });
     } catch (_) {
-      if (mounted) {
-        setState(() => _error = 'Could not open the file picker.');
-      }
+      if (mounted) setState(() => _error = error);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text(widget.tool.label),
+      title: Text(context.tr(widget.tool.label)),
       scrollable: true,
       content: SizedBox(
         width: 480,
@@ -220,10 +243,15 @@ class _TaskLinksDialogState extends State<_TaskLinksDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (_links.isEmpty)
-              Text(_websites ? 'No websites added.' : 'No file links added.'),
+              Text(
+                _websites
+                    ? context.tr('No websites added.')
+                    : context.tr('No file links added.'),
+              ),
             for (var i = 0; i < _links.length; i++)
               ListTile(
                 contentPadding: EdgeInsets.zero,
+                onTap: _websites ? null : () => _open(_links[i]),
                 title: Tooltip(
                   message: _links[i],
                   child: Text(
@@ -237,18 +265,18 @@ class _TaskLinksDialogState extends State<_TaskLinksDialog> {
                   children: [
                     IconButton(
                       icon: const Icon(Icons.open_in_new),
-                      tooltip: 'Open link',
+                      tooltip: context.tr('Open link'),
                       onPressed: () => _open(_links[i]),
                     ),
                     if (_websites)
                       IconButton(
                         icon: const Icon(Icons.edit_outlined),
-                        tooltip: 'Edit website',
+                        tooltip: context.tr('Edit website'),
                         onPressed: () => _editWebsite(i),
                       ),
                     IconButton(
                       icon: const Icon(Icons.close),
-                      tooltip: 'Remove link',
+                      tooltip: context.tr('Remove link'),
                       onPressed: () => setState(() {
                         _links.removeAt(i);
                         _error = null;
@@ -263,10 +291,25 @@ class _TaskLinksDialogState extends State<_TaskLinksDialog> {
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             const SizedBox(height: 8),
-            TextButton.icon(
-              onPressed: _websites ? _editWebsite : _addFiles,
-              icon: const Icon(Icons.add),
-              label: Text(_websites ? 'Add Website' : 'Add Files'),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton.icon(
+                  onPressed: _websites ? _editWebsite : _addFiles,
+                  icon: const Icon(Icons.add),
+                  label: Text(
+                    _websites
+                        ? context.tr('Add Website')
+                        : context.tr('Add Files'),
+                  ),
+                ),
+                if (!_websites)
+                  TextButton.icon(
+                    onPressed: _addFolder,
+                    icon: const Icon(Icons.create_new_folder_outlined),
+                    label: Text(context.tr('Add Folder')),
+                  ),
+              ],
             ),
           ],
         ),
@@ -274,11 +317,11 @@ class _TaskLinksDialogState extends State<_TaskLinksDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
+          child: Text(context.tr('Cancel')),
         ),
         FilledButton(
           onPressed: () => Navigator.pop(context, _links),
-          child: const Text('Save'),
+          child: Text(context.tr('Save')),
         ),
       ],
     );

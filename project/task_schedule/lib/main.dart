@@ -1,13 +1,16 @@
 /// Entry point for the Task Schedule desktop app.
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'app_language.dart';
 import 'state/shortcut_preferences.dart';
 import 'state/workspace_controller.dart';
 import 'state/workspace_preferences.dart';
@@ -22,6 +25,13 @@ Future<void> main(List<String> args) async {
   final themePreferences = await ThemePreferences.openForCurrentUser();
   final layoutPreferences = await LayoutPreferences.openForCurrentUser();
   final workspacePreferences = await WorkspacePreferences.open();
+  final openRequests = StreamController<List<String>>();
+  const fileActivation = MethodChannel('task_schedule/file_activation');
+  fileActivation.setMethodCallHandler((call) async {
+    if (call.method == 'openFiles') {
+      openRequests.add(_existingPaths((call.arguments as List).cast<String>()));
+    }
+  });
 
   await windowManager.ensureInitialized();
   await windowManager.setPreventClose(true);
@@ -38,6 +48,7 @@ Future<void> main(List<String> args) async {
   runApp(
     TaskScheduleApp(
       initialFiles: _existingPaths(args),
+      openRequests: openRequests.stream,
       shortcutPreferences: shortcutPreferences,
       themePreferences: themePreferences,
       layoutPreferences: layoutPreferences,
@@ -45,6 +56,9 @@ Future<void> main(List<String> args) async {
       onExit: windowManager.destroy,
     ),
   );
+  if (Platform.isWindows) {
+    await fileActivation.invokeMethod<void>('ready');
+  }
 }
 
 /// Keeps the arguments that name an existing file; this filters out the
@@ -60,6 +74,7 @@ class TaskScheduleApp extends StatefulWidget {
   const TaskScheduleApp({
     super.key,
     this.initialFiles = const <String>[],
+    this.openRequests,
     this.shortcutPreferences,
     this.themePreferences,
     this.layoutPreferences,
@@ -69,6 +84,7 @@ class TaskScheduleApp extends StatefulWidget {
 
   /// Files to open on startup, for example when launched from Explorer.
   final List<String> initialFiles;
+  final Stream<List<String>>? openRequests;
   final ShortcutPreferences? shortcutPreferences;
   final ThemePreferences? themePreferences;
   final LayoutPreferences? layoutPreferences;
@@ -84,20 +100,18 @@ class _TaskScheduleAppState extends State<TaskScheduleApp> {
     preferences: widget.workspacePreferences,
   );
   final ThemePreferences _defaultThemes = ThemePreferences();
+  late final Stream<List<String>> _requests = _fileRequests();
 
   @override
   void initState() {
     super.initState();
-    _openInitialFiles();
+    final language = (widget.themePreferences ?? _defaultThemes).language;
+    _workspace.newDocument(title: language.translate('Main Task'));
   }
 
-  Future<void> _openInitialFiles() async {
-    for (final path in widget.initialFiles) {
-      await _workspace.openPath(path);
-    }
-    if (_workspace.sessions.isEmpty) {
-      _workspace.newDocument();
-    }
+  Stream<List<String>> _fileRequests() async* {
+    if (widget.initialFiles.isNotEmpty) yield widget.initialFiles;
+    if (widget.openRequests case final requests?) yield* requests;
   }
 
   @override
@@ -116,6 +130,7 @@ class _TaskScheduleAppState extends State<TaskScheduleApp> {
         listenable: themes,
         child: _WindowTitleSync(
           child: AppShell(
+            openRequests: _requests,
             shortcutPreferences: widget.shortcutPreferences,
             themePreferences: themes,
             layoutPreferences: widget.layoutPreferences,
@@ -127,12 +142,11 @@ class _TaskScheduleAppState extends State<TaskScheduleApp> {
           debugShowCheckedModeBanner: false,
           theme: AppTypography.theme(themes.preset),
           themeAnimationDuration: Duration.zero,
-          // The UI is English-only. Without these the built-in dialogs (date
-          // picker in particular) follow the system locale and render in
-          // whatever language Windows is set to.
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          supportedLocales: const <Locale>[Locale('en')],
-          locale: const Locale('en'),
+          supportedLocales: AppLanguage.values.map(
+            (language) => language.locale,
+          ),
+          locale: themes.language.locale,
           home: child,
         ),
       ),
@@ -157,7 +171,9 @@ class _WindowTitleSyncState extends State<_WindowTitleSync> {
   Widget build(BuildContext context) {
     final workspace = context.watch<WorkspaceController>();
     final session = workspace.active;
-    final name = session?.fileDisplayName ?? 'Untitled';
+    final name = session?.filePath == null
+        ? context.tr('Untitled')
+        : session!.fileDisplayName;
     final title = session == null ? 'Task Schedule' : 'Task Schedule - $name';
     if (title != _lastTitle) {
       _lastTitle = title;

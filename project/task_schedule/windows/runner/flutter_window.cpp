@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "file_drop_target.h"
 
 namespace {
 
@@ -41,7 +42,33 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  const HWND view = flutter_controller_->view()->GetNativeWindow();
+  SetChildContent(view);
+  auto target = Microsoft::WRL::Make<FileDropTarget>(
+      view, flutter_controller_->engine()->messenger());
+  if (target && SUCCEEDED(::RegisterDragDrop(view, target.Get()))) {
+    drop_view_ = view;
+  }
+  file_activation_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "task_schedule/file_activation",
+          &flutter::StandardMethodCodec::GetInstance());
+  file_activation_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        if (call.method_name() != "ready") {
+          result->NotImplemented();
+          return;
+        }
+        file_activation_ready_ = true;
+        result->Success();
+        if (!pending_file_paths_.empty()) {
+          file_activation_->InvokeMethod(
+              "openFiles", std::make_unique<flutter::EncodableValue>(
+                               std::move(pending_file_paths_)));
+          pending_file_paths_.clear();
+        }
+      });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -62,11 +89,29 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (drop_view_) {
+    ::RevokeDragDrop(drop_view_);
+    drop_view_ = nullptr;
+  }
+  if (file_activation_) {
+    file_activation_->SetMethodCallHandler(nullptr);
+    file_activation_.reset();
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
 
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::OpenFile(std::string path) {
+  if (file_activation_ready_) {
+    file_activation_->InvokeMethod(
+        "openFiles", std::make_unique<flutter::EncodableValue>(
+                         flutter::EncodableList{flutter::EncodableValue(path)}));
+  } else {
+    pending_file_paths_.emplace_back(std::move(path));
+  }
 }
 
 LRESULT
@@ -84,6 +129,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_COPYDATA: {
+      const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+      if (data == nullptr || data->dwData != kOpenFileMessage ||
+          data->lpData == nullptr || data->cbData == 0 ||
+          data->cbData > kMaxOpenFilePathBytes) {
+        return FALSE;
+      }
+      OpenFile(std::string(static_cast<const char*>(data->lpData), data->cbData));
+      return TRUE;
+    }
     case kActivateWindowMessage:
       ActivateWindow(hwnd);
       return 0;

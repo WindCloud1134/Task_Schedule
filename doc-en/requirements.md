@@ -2,19 +2,18 @@
 
 ## Page Layout
 
-- Use the following UI sketch as a reference.
+The current interface uses the default Indigo theme. The menu bar is at the top, document tabs are at the bottom, and zoom controls are in the lower-right corner of the canvas.
 
-  - ![Task Schedule page, version 2](../sketch%20map/task%20schedule%20page%20-%20version%202.svg)
+![Task Schedule interface showing the menu bar, task canvas, zoom controls, and tabs](../doc-zh/assets/task-schedule-window.png)
 
 - The outermost container is the application window.
   - Phase one uses the native system title bar. It shows the app name and current file name, for example `Task Schedule - my tasks`.
-  - The upper-left corner shows the app name, the current page name, or both.
   - The menu bar contains `File`, `Edit`, `View`, `Theme`, `Settings`, and `Help`. See the [Interaction Specification](interaction.md).
   - A thin line separates the menu bar from the content area, which displays the task diagram.
     - The canvas has a light dot-grid background. The main task uses a darker header color. Subtask boxes use a lighter header color. Entries show details on a light background with secondary text.
   - A tab bar below the content area supports multiple tabs.
   - Theme and appearance
-    - Five light themes are built in: Indigo, Ocean, Forest, Terracotta, and Orchid. Indigo is the default. The UI language is English.
+    - The built-in themes include five light options (Indigo, Ocean, Forest, Terracotta, and Orchid) and a dark option (Black). Indigo is the default. The UI supports English (default) and Simplified Chinese.
     - The theme supplies colors for the canvas, tasks, connectors, selection states, and window controls.
     - The default font is `Segoe UI`. Body text and node titles use 14 px. Menus and tabs use 13 px.
   - Window behavior
@@ -28,8 +27,9 @@
 - The canvas centers the active tab's main task diagram. The main task title sits at the top of its box.
   - A main task or subtask can have up to **32** direct subtasks.
   - Subtasks can nest up to **8** levels below MainTask, which is at level 0.
-  - Tasks can branch recursively like a mind map in [Xmind](https://xmind.cn/structure). The following sketch is for reference.
-    - ![Main task and subtasks, version 1](../sketch%20map/main%20task%20-%20subtask%20-%20version%201.svg)
+  - The detail below shows a RelTask preview on the left and expanded subtask boxes arranged by depth on the right.
+
+    ![Task diagram detail with a RelTask on the left and nested subtask boxes on the right](../doc-zh/assets/task-hierarchy.png)
 - Relationship between tasks and diagram boxes
   - MainTask and SubTask are both **Tasks**. MainTask is the root of a task tree. A SubTask is a child task in that tree.
   - Each row in a task box is a **subtask entry** that references one Task.
@@ -41,6 +41,7 @@
   - The parent box grows downward as entries are added and has no internal scrollbar.
   - **Every** SubTask entry has an information line below its title showing its child count, such as `3 subtasks`.
     - Leaf counts are hidden by default. Use the View menu to show `0 subtasks`.
+    - The entry title centers vertically when no information is visible below it.
     - The count is **left-aligned at the edge of the entry**, without the title's horizontal inset.
     - The right end of that line displays the task's time range, if set, in the form `11/14 22:08 - 11/15 22:08`. Automatic width leaves a gap between the fields. When a fixed width is too narrow, the range moves below the count and can wrap.
   - **Each Task has its own box** listing its direct subtasks. A leaf task box displays only the title.
@@ -56,9 +57,11 @@
   - Display every wrapped line in full without ellipsis truncation.
   - Place sibling boxes close to their entries while maintaining clearance even when the boxes are tall. If both constraints cannot be met, prioritize avoiding overlap. See the layout algorithm below.
 - RelTask (phase two)
+  - Each window holds one file. Opening or importing a document replaces all tabs with its RootTask. Cancellation or failure preserves the previous content.
   - One `.tasks` file can contain multiple MainTasks. The first Task created in the file is the RootTask. A RelTask is another MainTask in the same file.
-  - The RelTask layout follows the version 2 sketch in [Page Layout](#page-layout).
+  - RelTask previews appear to the left of the main task box, as shown in [Page Layout](#page-layout).
   - The RelTask preview uses a contrasting theme color, a dashed border, and matching connectors.
+  - RelTask previews use the same sizing rules as ordinary task headers. The default size is 200 × 60 px, and long titles increase the height as they wrap.
   - The lower-left corner shows the direct subtask count. Deeper descendants do not contribute to this count.
   - RelTask previews use the configured gaps. At 100% zoom the defaults are 50 px vertically and 64 px horizontally between the preview column and the MainTask.
   - Right-click the current main task box and choose `Add RelTask` to add a RelTask diagram to its left.

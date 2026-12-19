@@ -9,6 +9,7 @@ import 'dart:convert';
 
 import 'package:uuid/uuid.dart';
 
+import 'task_details.dart';
 import 'task_node.dart';
 import 'undo_history.dart';
 
@@ -75,9 +76,9 @@ class TaskDocument {
   final _history = UndoHistory<_TaskSnapshot>();
 
   /// Creates an empty document with a generated main task.
-  factory TaskDocument.empty() {
+  factory TaskDocument.empty({String title = 'Main Task'}) {
     return TaskDocument(
-      mainTask: TaskNode(id: _uuid.v4(), title: 'Main Task'),
+      mainTask: TaskNode(id: _uuid.v4(), title: title),
     );
   }
 
@@ -180,13 +181,20 @@ class TaskDocument {
     String label,
     T? Function() action, {
     TaskDocument? renamedDependency,
+    TaskDocument? detailsDependency,
   }) {
-    final before = _snapshot(renamedDependency);
+    final before = _snapshot(renamedDependency, detailsDependency);
     final result = action();
     if (result == null) {
       return null;
     }
     before.restoreMainTitle = before.mainTask.title != mainTask.title;
+    final original =
+        before.dependencyDetails?.details ?? before.mainTask.details;
+    final updated = (detailsDependency ?? this).mainTask.details;
+    if (original != updated) {
+      before.detailChanges = (before: original, after: updated);
+    }
     _history.record(label, before);
     return result;
   }
@@ -228,7 +236,11 @@ class TaskDocument {
       id: _uuid.v4(),
       title: title,
       collapsed: true,
-      status: showsStatus ? TaskStatus.notStarted : null,
+      status: switch (source?.statusScope) {
+        TaskStatusScope.allDescendants => source?.status,
+        _ when showsStatus => TaskStatus.notStarted,
+        _ => null,
+      },
       statusFollowsTime: showsStatus && source!.statusFollowsTime,
     );
     final count = parent.children.length;
@@ -280,11 +292,43 @@ class TaskDocument {
     final parent = parentId == mainTask.id
         ? locate(parentId)
         : _locateIn(mainTask, parentId, 1, ancestors: ancestors);
-    if (parent == null ||
-        ancestors.any((ancestor) => ancestor.id == id) ||
-        parent.node.children.length >= kMaxChildren ||
-        !canSupportHeight(parent.depth + 1, source.node.subtreeHeight)) {
-      return false;
+    return parent != null &&
+        !ancestors.any((ancestor) => ancestor.id == id) &&
+        _insertionError(parent, ancestors, source.node) == null;
+  }
+
+  /// Appends an independent copy. A rejected paste leaves the tree untouched.
+  TaskNode pasteTask(String parentId, TaskNode snapshot) {
+    final ancestors = <TaskNode>[];
+    final parent = parentId == mainTask.id
+        ? locate(parentId)
+        : _locateIn(mainTask, parentId, 1, ancestors: ancestors);
+    if (parent == null) {
+      throw TaskLimitException('Select a destination task.');
+    }
+    final error = _insertionError(parent, ancestors, snapshot);
+    if (error != null) throw TaskLimitException(error);
+
+    TaskNode duplicate(TaskNode task) => task.copyWith(
+      id: _uuid.v4(),
+      children: task.children.map(duplicate).toList(),
+    );
+    final copy = duplicate(snapshot);
+    parent.node.children.add(copy);
+    parent.node.collapsed = false;
+    return copy;
+  }
+
+  String? _insertionError(
+    NodeLocation parent,
+    List<TaskNode> ancestors,
+    TaskNode subtree,
+  ) {
+    if (parent.node.children.length >= kMaxChildren) {
+      return 'A task can have at most $kMaxChildren direct subtasks.';
+    }
+    if (!canSupportHeight(parent.depth + 1, subtree.subtreeHeight)) {
+      return 'This would exceed the limit of $kMaxDepth subtask levels.';
     }
 
     var limit = const TaskTimeRange();
@@ -299,7 +343,9 @@ class TaskDocument {
           node.children.every((child) => fits(child, range));
     }
 
-    return fits(source.node, limit);
+    return fits(subtree, limit)
+        ? null
+        : 'The task or one of its subtasks falls outside the destination time range.';
   }
 
   /// Moves a subtree to an insertion slot in the destination's current list.
@@ -545,15 +591,28 @@ class TaskDocument {
   }
 
   _TaskSnapshot _matchingSnapshot(_TaskSnapshot previous) =>
-      _snapshot(previous.dependencyTitle?.task)
-        ..restoreMainTitle = previous.restoreMainTitle;
+      _snapshot(
+          previous.dependencyTitle?.task,
+          previous.dependencyDetails?.task,
+        )
+        ..restoreMainTitle = previous.restoreMainTitle
+        ..detailChanges = previous.detailChanges;
 
-  _TaskSnapshot _snapshot(TaskDocument? renamedDependency) => _TaskSnapshot(
+  _TaskSnapshot _snapshot(
+    TaskDocument? renamedDependency,
+    TaskDocument? detailsDependency,
+  ) => _TaskSnapshot(
     mainTask.deepCopy(),
     List<TaskDocument>.of(_dependencies),
     renamedDependency == null
         ? null
         : (task: renamedDependency, title: renamedDependency.mainTask.title),
+    detailsDependency == null
+        ? null
+        : (
+            task: detailsDependency,
+            details: detailsDependency.mainTask.details,
+          ),
   );
 
   void _restore(_TaskSnapshot state) {
@@ -561,6 +620,10 @@ class TaskDocument {
       // This title may have been edited from the parent tree's preview.
       state.mainTask.title = mainTask.title;
     }
+    final dependencyDetails = state.dependencyDetails;
+    state.mainTask.details = dependencyDetails == null
+        ? state.restoreDetails(mainTask.details, state.mainTask.details)
+        : mainTask.details;
     mainTask = state.mainTask;
     // Preserve the other trees' edits and histories when this tab is undone.
     _dependencies
@@ -569,6 +632,13 @@ class TaskDocument {
     final dependencyTitle = state.dependencyTitle;
     if (dependencyTitle != null) {
       dependencyTitle.task.mainTask.title = dependencyTitle.title;
+    }
+    if (dependencyDetails != null) {
+      final node = dependencyDetails.task.mainTask;
+      node.details = state.restoreDetails(
+        node.details,
+        dependencyDetails.details,
+      );
     }
   }
 
@@ -647,12 +717,27 @@ class TaskDocument {
 }
 
 class _TaskSnapshot {
-  _TaskSnapshot(this.mainTask, this.dependencies, this.dependencyTitle);
+  _TaskSnapshot(
+    this.mainTask,
+    this.dependencies,
+    this.dependencyTitle,
+    this.dependencyDetails,
+  );
 
   final TaskNode mainTask;
   final List<TaskDocument> dependencies;
   bool restoreMainTitle = false;
+  ({TaskDetails before, TaskDetails after})? detailChanges;
+
+  // A RelTask can also be edited through its parent's preview. Restore only
+  // the fields changed by this step, keeping later edits to other fields.
+  TaskDetails restoreDetails(TaskDetails current, TaskDetails saved) {
+    final changes = detailChanges;
+    if (changes == null) return current;
+    return current.restoreChangedFields(saved, changes.before, changes.after);
+  }
 
   // A preview rename changes only this title in the dependency tree.
   final ({TaskDocument task, String title})? dependencyTitle;
+  final ({TaskDocument task, TaskDetails details})? dependencyDetails;
 }

@@ -15,6 +15,9 @@ import 'package:task_schedule/ui/tree/task_status_summary.dart';
 /// is offset by leading padding to centre it.
 void main() {
   late WorkspaceController workspace;
+  final unsetIcon = find.byWidgetPredicate(
+    (widget) => widget is TaskStatusIcon && widget.status == null,
+  );
 
   setUp(() {
     workspace = WorkspaceController()..newDocument();
@@ -117,7 +120,7 @@ void main() {
     final child = document.addChild(document.mainTask.id)!
       ..status = TaskStatus.notStarted;
     document.addChild(child.id)!.status = TaskStatus.failed;
-    document.addChild(child.id);
+    document.addChild(child.id, title: 'Unassigned leaf');
     child.collapsed = true;
     expect(child.collapsed, isTrue);
     await pumpApp(tester);
@@ -134,6 +137,23 @@ void main() {
 
     expect(count('Not Started'), '2');
     expect(count('Failed'), '1');
+    expect(count('No Status'), '1');
+    expect(find.descendant(of: summary, matching: unsetIcon), findsOneWidget);
+    expect(find.byTooltip('Fit to Canvas'), findsNothing);
+    await tester.tap(find.byTooltip('No Status'));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    expect(find.descendant(of: dialog, matching: unsetIcon), findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.byType(ListTile)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text('Unassigned leaf')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
 
     final drawing = find.byWidgetPredicate(
       (widget) => widget is CustomPaint && widget.painter is OutlinePainter,
@@ -160,20 +180,25 @@ void main() {
     );
     await tester.pumpAndSettle();
     final options = find.byWidgetPredicate(
-      (widget) => widget is InkWell && widget.key is ValueKey<TaskStatus>,
+      (widget) => widget is InkWell && widget.key is ValueKey<TaskStatus?>,
     );
-    expect(options, findsNWidgets(4));
+    expect(options, findsNWidgets(5));
     expect(
       find.descendant(of: options, matching: find.byType(TaskStatusIcon)),
-      findsNWidgets(4),
+      findsNWidgets(5),
     );
     expect(
       find.descendant(of: options, matching: find.byType(Text)),
       findsNothing,
     );
-    Finder statusOption(TaskStatus status) => find.byKey(ValueKey(status));
+    Finder statusOption(TaskStatus? status) =>
+        find.byKey(ValueKey<TaskStatus?>(status));
     final firstOption = tester.getRect(statusOption(TaskStatus.notStarted));
-    final lastOption = tester.getRect(statusOption(TaskStatus.failed));
+    final lastOption = tester.getRect(statusOption(null));
+    expect(
+      find.descendant(of: statusOption(null), matching: unsetIcon),
+      findsOneWidget,
+    );
     expect(firstOption.right, lessThan(anchor.dx));
     expect((firstOption.top + lastOption.bottom) / 2, closeTo(anchor.dy, 0.5));
     await tester.tap(statusOption(TaskStatus.completed));
@@ -213,6 +238,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(document.mainTask.status, TaskStatus.inProgress);
     expect(document.locate(child.id)!.node.status, TaskStatus.completed);
+
+    await tester.tapAt(anchor, kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(statusOption(null), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(document.locate(child.id)!.node.status, TaskStatus.completed);
+    await tester.tapAt(anchor, kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    await tester.tap(statusOption(null));
+    await tester.pumpAndSettle();
+    expect(document.locate(child.id)!.node.status, isNull);
+    expect(count('No Status'), '2');
+    expect(count('Completed'), '0');
+    expect(document.mainTask.status, TaskStatus.inProgress);
   });
 
   testWidgets('right-click applies and clears statuses by subtree scope', (
@@ -258,6 +298,13 @@ void main() {
 
     await openStatus();
     expect(find.text('No Status'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(DropdownButtonFormField<int>),
+        matching: unsetIcon,
+      ),
+      findsOneWidget,
+    );
     await choose<int>('Completed');
     await choose<TaskStatusScope>('This Task and Direct Subtasks');
     await tester.tap(find.text('Follow Task Time'));
@@ -282,6 +329,11 @@ void main() {
     await choose<TaskStatusScope>('This Task and All Descendants');
     await apply();
     expect(grandchild.status, TaskStatus.completed);
+    final newChild = workspace.addChildToActive(task.id)!;
+    final newGrandchild = workspace.addChildToActive(child.id)!;
+    await tester.pumpAndSettle();
+    expect(newChild.status, TaskStatus.completed);
+    expect(newGrandchild.status, TaskStatus.completed);
 
     await openStatus();
     await choose<int>('No Status');
@@ -327,6 +379,7 @@ void main() {
     }
 
     expectCount('Not Started', '1');
+    expectCount('No Status', '2');
     clock.value = DateTime(2026, 12, 3, 9);
     await tester.pump();
     expectCount('Not Started', '0');

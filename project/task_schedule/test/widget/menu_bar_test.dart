@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:task_schedule/state/workspace_controller.dart';
 import 'package:task_schedule/ui/shell/app_shell.dart';
+import 'package:task_schedule/ui/tabs/tab_strip.dart';
 
 /// Tests for the menu bar and its commands.
 void main() {
@@ -33,6 +34,23 @@ void main() {
     await tester.tap(find.text(label).first);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('the bars meet the window edges and tabs have inset spacing', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    final window = tester.getRect(find.byType(Scaffold));
+    final menu = tester.getRect(find.byType(MenuBar));
+    final tabs = tester.getRect(find.byType(TabStrip));
+    final firstTab = tester.getRect(find.byType(Draggable<int>).first);
+
+    expect(menu.topLeft, window.topLeft);
+    expect(menu.right, window.right);
+    expect(tabs.bottomLeft, window.bottomLeft);
+    expect(tabs.right, window.right);
+    expect(firstTab.left - tabs.left, 8);
+    expect(tabs.bottom - firstTab.bottom, closeTo(4.5, 0.1));
+  });
 
   group('Menu bar structure', () {
     testWidgets('shows Theme alongside the other top-level items', (

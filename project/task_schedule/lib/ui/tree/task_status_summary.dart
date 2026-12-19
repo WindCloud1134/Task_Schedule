@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../model/task_document.dart';
 import '../../model/task_node.dart';
 import '../app_palette.dart';
@@ -16,7 +17,7 @@ class TaskStatusSummary extends StatelessWidget {
 
   final TaskDocument document;
   final ValueListenable<DateTime> taskTime;
-  final ValueChanged<TaskStatus>? onStatusPressed;
+  final ValueChanged<TaskStatus?>? onStatusPressed;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<DateTime>(
@@ -25,12 +26,13 @@ class TaskStatusSummary extends StatelessWidget {
   );
 
   Widget _buildCounts(BuildContext context, DateTime now) {
-    final counts = [for (final _ in TaskStatus.values) 0];
+    final counts = {for (final status in taskStatusOptions) status: 0};
     void count(TaskNode task, TaskTimeRange effectiveTimeRange) {
-      if (task.effectiveStatusAt(now, effectiveTimeRange: effectiveTimeRange)
-          case final status?) {
-        counts[status.index]++;
-      }
+      final status = task.effectiveStatusAt(
+        now,
+        effectiveTimeRange: effectiveTimeRange,
+      );
+      counts[status] = counts[status]! + 1;
     }
 
     void countTree(TaskNode task, TaskTimeRange inherited) {
@@ -65,16 +67,17 @@ class TaskStatusSummary extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               spacing: 12,
               children: [
-                for (final status in TaskStatus.values)
+                for (final status in taskStatusOptions)
                   Tooltip(
-                    message: status.label,
+                    message: context.tr(taskStatusLabel(status)),
                     child: InkWell(
                       onTap: onStatusPressed == null
                           ? null
                           : () => onStatusPressed!(status),
                       child: Semantics(
                         button: onStatusPressed != null,
-                        label: '${status.label}: ${counts[status.index]}',
+                        label:
+                            '${context.tr(taskStatusLabel(status))}: ${counts[status]}',
                         excludeSemantics: true,
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -82,7 +85,7 @@ class TaskStatusSummary extends StatelessWidget {
                           children: [
                             TaskStatusIcon(status),
                             Text(
-                              '${counts[status.index]}',
+                              '${counts[status]}',
                               style: TextStyle(
                                 color: colors.entryText,
                                 fontSize: 13,

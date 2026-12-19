@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../app_theme.dart';
 import '../layout_preferences.dart';
 
@@ -88,7 +89,10 @@ class LayoutSettingsPanelState extends State<LayoutSettingsPanel> {
               SegmentedButton<TaskLayoutPreset>(
                 segments: [
                   for (final preset in TaskLayoutPreset.values)
-                    ButtonSegment(value: preset, label: Text(preset.label)),
+                    ButtonSegment(
+                      value: preset,
+                      label: Text(context.tr(preset.label)),
+                    ),
                 ],
                 selected: {
                   for (final preset in TaskLayoutPreset.values)
@@ -105,26 +109,26 @@ class LayoutSettingsPanelState extends State<LayoutSettingsPanel> {
                       },
               ),
               _spacingField(
-                'Horizontal spacing',
+                context.tr('Horizontal spacing'),
                 _horizontal,
                 LayoutPreferences.horizontalMin,
                 LayoutPreferences.horizontalMax,
               ),
               _spacingField(
-                'Vertical spacing',
+                context.tr('Vertical spacing'),
                 _vertical,
                 LayoutPreferences.verticalMin,
                 LayoutPreferences.verticalMax,
               ),
               _spacingField(
-                'Task box width',
+                context.tr('Task box width'),
                 _boxWidth,
                 LayoutPreferences.boxWidthMin,
                 LayoutPreferences.boxWidthMax,
                 optional: true,
               ),
               _spacingField(
-                'Task entry width',
+                context.tr('Task entry width'),
                 _entryWidth,
                 LayoutPreferences.entryWidthMin,
                 LayoutPreferences.entryWidthMax,
@@ -153,9 +157,13 @@ class LayoutSettingsPanelState extends State<LayoutSettingsPanel> {
     decoration: InputDecoration(
       labelText: label,
       helperText: optional
-          ? '$min–$max px or blank for Auto'
+          ? context.isChinese
+                ? '$min–$max 像素，留空为自动'
+                : '$min–$max px or blank for Auto'
+          : context.isChinese
+          ? '100% 缩放时 $min–$max 像素'
           : '$min–$max px at 100% zoom',
-      hintText: optional ? 'Auto' : null,
+      hintText: optional ? context.tr('Auto') : null,
     ),
     validator: (value) {
       final text = value?.trim() ?? '';
@@ -164,13 +172,17 @@ class LayoutSettingsPanelState extends State<LayoutSettingsPanel> {
       }
       final number = int.tryParse(text);
       if (number == null || number < min || number > max) {
-        return 'Enter a whole number from $min to $max.';
+        return context.isChinese
+            ? '请输入 $min 至 $max 之间的整数。'
+            : 'Enter a whole number from $min to $max.';
       }
       if (mustFitBox) {
         final boxWidth = int.tryParse(_boxWidth.text.trim());
         final padding = (AppMetrics.boxPadding * 2).toInt();
         if (boxWidth != null && number > boxWidth - padding) {
-          return 'Leave $padding px for padding inside the box.';
+          return context.isChinese
+              ? '请为任务框预留 $padding 像素的内边距。'
+              : 'Leave $padding px for padding inside the box.';
         }
       }
       return null;

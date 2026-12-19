@@ -3,6 +3,7 @@ import 'dart:ui' show clampDouble;
 
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../model/task_node.dart';
 import '../app_palette.dart';
 import '../task_status_style.dart';
@@ -13,7 +14,8 @@ const _panelPadding = 6.0;
 const _arrowWidth = 8.0;
 const _edgeGap = 8.0;
 
-Future<TaskStatus?> showTaskStatusPicker(
+/// A dismissed picker returns null. A selection with a null status clears it.
+Future<({TaskStatus? status})?> showTaskStatusPicker(
   BuildContext context, {
   required Rect anchor,
   required TaskStatus? current,
@@ -22,7 +24,7 @@ Future<TaskStatus?> showTaskStatusPicker(
   final overlay = navigator.overlay!.context.findRenderObject()! as RenderBox;
   final localAnchor = anchor.shift(-overlay.localToGlobal(Offset.zero));
   final colors = AppColors.of(context);
-  return showGeneralDialog<TaskStatus>(
+  return showGeneralDialog<({TaskStatus? status})>(
     context: context,
     useRootNavigator: false,
     barrierDismissible: true,
@@ -32,7 +34,7 @@ Future<TaskStatus?> showTaskStatusPicker(
     pageBuilder: (context, _, _) => LayoutBuilder(
       builder: (context, constraints) {
         final height =
-            TaskStatus.values.length * _optionHeight + _panelPadding * 2;
+            taskStatusOptions.length * _optionHeight + _panelPadding * 2;
         const width = _panelWidth + _arrowWidth;
         final leftOfIcon = localAnchor.left - width - 3;
         final opensLeft = leftOfIcon >= _edgeGap;
@@ -74,25 +76,32 @@ Future<TaskStatus?> showTaskStatusPicker(
                     type: MaterialType.transparency,
                     child: Column(
                       children: [
-                        for (final status in TaskStatus.values)
-                          Semantics(
-                            label: status.label,
-                            selected: status == current,
-                            child: InkWell(
-                              key: ValueKey(status),
-                              onTap: () => Navigator.of(context).pop(status),
-                              child: SizedBox(
-                                height: _optionHeight,
-                                child: Center(
-                                  child: Container(
-                                    padding: const EdgeInsets.all(5),
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: status == current
-                                          ? colors.selectedFill
-                                          : null,
+                        for (final status in taskStatusOptions)
+                          Tooltip(
+                            message: context.tr(taskStatusLabel(status)),
+                            child: Semantics(
+                              selected: status == current,
+                              child: InkWell(
+                                key: ValueKey<TaskStatus?>(status),
+                                autofocus: status == current,
+                                focusColor: colors.selection.withValues(
+                                  alpha: 0.25,
+                                ),
+                                onTap: () =>
+                                    Navigator.of(context).pop((status: status)),
+                                child: SizedBox(
+                                  height: _optionHeight,
+                                  child: Center(
+                                    child: Container(
+                                      padding: const EdgeInsets.all(5),
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: status == current
+                                            ? colors.selectedFill
+                                            : null,
+                                      ),
+                                      child: TaskStatusIcon(status),
                                     ),
-                                    child: TaskStatusIcon(status),
                                   ),
                                 ),
                               ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../model/task_details.dart';
 import '../../model/task_node.dart';
 import '../app_palette.dart';
@@ -14,12 +15,15 @@ class TaskPreviewBadges extends StatefulWidget {
   const TaskPreviewBadges({
     super.key,
     required this.layout,
+    required this.selectedId,
+    required this.toolbarRect,
     required this.bounds,
     required this.viewport,
     required this.zoom,
     required this.horizontal,
     required this.vertical,
     required this.enabled,
+    required this.onDetailsChanged,
     required this.child,
   });
 
@@ -32,12 +36,15 @@ class TaskPreviewBadges extends StatefulWidget {
       _tools.any((tool) => tool.hasContent(details));
 
   final OutlineLayout layout;
+  final String? selectedId;
+  final Rect? toolbarRect;
   final Rect bounds;
   final Size viewport;
   final double zoom;
   final ScrollController horizontal;
   final ScrollController vertical;
   final bool enabled;
+  final void Function(String id, TaskDetails details) onDetailsChanged;
   final Widget child;
 
   @override
@@ -63,7 +70,7 @@ class _TaskPreviewBadgesState extends State<TaskPreviewBadges> {
 
   _TaskTarget? _hoveredTarget() {
     final hovered = _hovered;
-    if (hovered == null) {
+    if (hovered == null || hovered.id == widget.selectedId) {
       return null;
     }
     final id = hovered.id;
@@ -103,12 +110,22 @@ class _TaskPreviewBadgesState extends State<TaskPreviewBadges> {
     final top = target.isEntry
         ? anchor.center.dy - height / 2
         : anchor.top + TaskPreviewBadges._topInset;
-    return Rect.fromLTWH(
+    final badges = Rect.fromLTWH(
       (anchor.left - width - gap).clamp(gap, viewport.width - width - gap),
       top.clamp(gap, viewport.height - height - gap),
       width,
       height,
     );
+    // Keep previews clear of the fixed toolbar when the canvas scrolls.
+    final toolbar = widget.toolbarRect;
+    if (toolbar == null || !badges.overlaps(toolbar)) return badges;
+    final right = Rect.fromLTWH(
+      (anchor.right + gap).clamp(gap, viewport.width - width - gap),
+      badges.top,
+      width,
+      height,
+    );
+    return right.overlaps(toolbar) ? null : right;
   }
 
   void _setHover(_HoveredTask? target) {
@@ -124,15 +141,15 @@ class _TaskPreviewBadgesState extends State<TaskPreviewBadges> {
           .length;
       final badges = _badgeRect(target, count);
       if (badges != null) {
-        // A single icon can be shorter than an entry. Keep it reachable from
-        // anywhere along that entry's left edge.
+        // Keep short badge strips reachable from either edge of the entry.
         final anchor = _screenRect(target.rect);
+        final onRight = badges.center.dx > anchor.center.dx;
         final inEntryGap =
             target.isEntry &&
             Rect.fromLTRB(
-              badges.left,
+              onRight ? anchor.right : badges.left,
               anchor.top,
-              anchor.left,
+              onRight ? badges.right : anchor.left,
               anchor.bottom,
             ).contains(point);
         if (inEntryGap ||
@@ -146,7 +163,8 @@ class _TaskPreviewBadgesState extends State<TaskPreviewBadges> {
       if (box.rect.contains(local)) {
         for (final entry in box.entries) {
           if (entry.rect.contains(local) &&
-              TaskPreviewBadges.hasContents(entry.node.details)) {
+              (entry.id == widget.selectedId ||
+                  TaskPreviewBadges.hasContents(entry.node.details))) {
             _setHover((id: entry.id, isEntry: true));
             return;
           }
@@ -195,7 +213,7 @@ class _TaskPreviewBadgesState extends State<TaskPreviewBadges> {
                 widget.horizontal,
                 widget.vertical,
               ]),
-              child: _badgeStrip(context, target.node.details, tools),
+              child: _badgeStrip(context, target.node, tools),
               builder: (context, child) {
                 final rect = _badgeRect(target, tools.length);
                 return Stack(
@@ -213,9 +231,11 @@ class _TaskPreviewBadgesState extends State<TaskPreviewBadges> {
 
   Widget _badgeStrip(
     BuildContext context,
-    TaskDetails details,
+    TaskNode node,
     List<TaskTool> tools,
   ) {
+    final details = node.details;
+    final onChanged = widget.onDetailsChanged;
     final colors =
         taskStylePreset(details.style)?.colors ?? AppColors.of(context);
     return Material(
@@ -236,9 +256,16 @@ class _TaskPreviewBadgesState extends State<TaskPreviewBadges> {
                   padding: EdgeInsets.zero,
                   iconSize: 14,
                   color: colors.selection,
-                  tooltip: 'Preview ${tool.label}',
+                  tooltip: context.isChinese
+                      ? '预览${context.tr(tool.label)}'
+                      : 'Preview ${tool.label}',
                   icon: Icon(tool.icon),
-                  onPressed: () => showTaskPreview(context, tool, details),
+                  onPressed: () => showTaskPreview(
+                    context,
+                    tool,
+                    details,
+                    (updated) => onChanged(node.id, updated),
+                  ),
                 ),
               ),
             ),

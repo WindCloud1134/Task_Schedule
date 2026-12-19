@@ -43,10 +43,10 @@ void main() {
         expect(direct.status, TaskStatus.notStarted);
         expect(reopened.addChild(direct.id)!.status, isNull);
         final nested = reopened.addChild(all.id)!;
-        expect(nested.status, TaskStatus.notStarted);
+        expect(nested.status, TaskStatus.inProgress);
         expect(
           reopened.insertChild(nested.id, 0)!.status,
-          TaskStatus.notStarted,
+          TaskStatus.inProgress,
         );
         expect(reopened.mainTask.statusScope, TaskStatusScope.directChildren);
       },

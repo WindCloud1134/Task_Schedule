@@ -8,9 +8,11 @@ import 'dart:ui' show PointMode, lerpDouble;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../../app_language.dart';
 import '../../model/task_document.dart';
 import '../../model/task_node.dart';
 import '../../services/task_export.dart';
@@ -84,6 +86,8 @@ double scrollOffsetToCentre(Rect target, Size viewport, Axis axis) {
   return targetCentre - viewportSize / 2;
 }
 
+typedef _ToolbarTarget = ({TaskNode node, Rect rect, Rect title, bool isEntry});
+
 /// Draws and drives one document's outline.
 class OutlineCanvas extends StatefulWidget {
   const OutlineCanvas({
@@ -101,7 +105,7 @@ class OutlineCanvas extends StatefulWidget {
   final void Function(AppCommand command, String? taskId) onMouseShortcut;
   final TaskLayoutSettings layoutSettings;
   final bool hideEmptyCounts;
-  final ValueChanged<TaskStatus>? onStatusPressed;
+  final ValueChanged<TaskStatus?>? onStatusPressed;
 
   @override
   OutlineCanvasState createState() => OutlineCanvasState();
@@ -114,6 +118,7 @@ class OutlineCanvasState extends State<OutlineCanvas>
   static const _focusDuration = Duration(milliseconds: 220);
 
   OutlineLayout? _layout;
+  AppLanguage _language = AppLanguage.english;
   String? _layoutSignature;
 
   final _hover = ValueNotifier<String?>(null);
@@ -134,11 +139,15 @@ class OutlineCanvasState extends State<OutlineCanvas>
   Offset? _pendingPanOrigin;
 
   final FocusNode _focusNode = FocusNode(debugLabel: 'outline');
+  final _toolFocus = {
+    for (final tool in TaskTool.values) tool: FocusNode(debugLabel: tool.label),
+  };
   final TextEditingController _editController = TextEditingController();
   final FocusNode _editFocus = FocusNode(debugLabel: 'outline-edit');
   Rect? _editRect;
   String? _editingId;
-  String? _toolbarTaskId;
+  // An expanded task can be selected on its box or in its parent's entry.
+  String? _selectedBoxId;
   ({String id, bool fromBox, bool dependency})? _lastTitleTap;
 
   /// Whether the current edit started on a box header rather than a row.
@@ -155,6 +164,7 @@ class OutlineCanvasState extends State<OutlineCanvas>
   late double _zoomFrom;
   // Draw the current frame's scale. The session records the requested scale.
   late double _zoom;
+  bool get _showMetadata => _zoom >= 0.65;
   ({Offset viewportPoint, Offset layoutPoint, bool usePanMargins})? _zoomAnchor;
 
   /// Leading offset applied to the drawing so a task can be centred near a
@@ -185,6 +195,16 @@ class OutlineCanvasState extends State<OutlineCanvas>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final language = context.language;
+    if (_language != language) {
+      _language = language;
+      _layoutSignature = null;
+    }
+  }
+
+  @override
   void didUpdateWidget(OutlineCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.layoutSettings != oldWidget.layoutSettings) {
@@ -196,7 +216,7 @@ class OutlineCanvasState extends State<OutlineCanvas>
       widget.session.addListener(_onSessionChanged);
       oldWidget.session.editing = false;
       _editingId = null;
-      _toolbarTaskId = null;
+      _selectedBoxId = null;
       _lastTitleTap = null;
       _editRect = null;
       _editingOriginal = null;
@@ -232,6 +252,9 @@ class OutlineCanvasState extends State<OutlineCanvas>
         return;
       }
       if (!restoreCanvasCenter()) _focusMainTaskIfPending();
+      if (!widget.session.editing && ModalRoute.isCurrentOf(context) == true) {
+        _focusNode.requestFocus();
+      }
     });
   }
 
@@ -263,6 +286,9 @@ class OutlineCanvasState extends State<OutlineCanvas>
     PaintingBinding.instance.systemFonts.removeListener(_onSystemFontsChanged);
     widget.session.removeListener(_onSessionChanged);
     _focusNode.dispose();
+    for (final focus in _toolFocus.values) {
+      focus.dispose();
+    }
     _editController.dispose();
     _editFocus.dispose();
     _hover.dispose();
@@ -291,7 +317,11 @@ class OutlineCanvasState extends State<OutlineCanvas>
     if (widget.session.editing && !_editFocus.hasFocus && !_committing) {
       final id = widget.session.selectedId;
       if (id != null) {
-        _beginEditing(id, widget.session.document.locate(id)?.node.title ?? '');
+        _beginEditing(
+          id,
+          widget.session.document.locate(id)?.node.title ?? '',
+          fromBox: id == _selectedBoxId,
+        );
       }
     } else if (!widget.session.editing && _editFocus.hasFocus) {
       _cancelEditing();
@@ -642,11 +672,19 @@ class OutlineCanvasState extends State<OutlineCanvas>
 
   OutlineLayout _ensureLayout() {
     final document = widget.session.document;
-    final dependencies = document.dependencies.map((task) => task.mainTask);
+    final related = document.dependencies;
+    final dependencies = related.map((task) => task.mainTask);
     final signature =
         '${_grabbedEntry?.id}|${_signatureOf(document.mainTask, dependencies)}';
     final cached = _layout;
-    if (cached != null && signature == _layoutSignature) {
+    // Undo can replace nodes without changing any of the layout measurements.
+    if (cached != null &&
+        signature == _layoutSignature &&
+        identical(cached.boxes.first.node, document.mainTask) &&
+        cached.dependencies.length == related.length &&
+        cached.dependencies.indexed.every(
+          (item) => identical(item.$2.node, related[item.$1].mainTask),
+        )) {
       return cached;
     }
     _textCache.layoutChanged();
@@ -664,6 +702,7 @@ class OutlineCanvasState extends State<OutlineCanvas>
         true,
       ), () => measureWithCanvas(text, size, bold: true)),
       metrics: OutlineMetrics(
+        language: _language,
         columnGap: widget.layoutSettings.horizontal,
         subtreeGap: widget.layoutSettings.vertical,
         boxWidth: widget.layoutSettings.boxWidth,
@@ -881,12 +920,8 @@ class OutlineCanvasState extends State<OutlineCanvas>
     if (statusRect?.contains(point) == true &&
         statusNode != null &&
         statusNode.hasStatus) {
-      _lastTitleTap = null;
-      commitTitleEdit();
-      final center =
-          details.globalPosition + (statusRect!.center - point) * _zoom;
       _editStatus(
-        Rect.fromCenter(center: center, width: 17 * _zoom, height: 17 * _zoom),
+        statusRect!.center,
         statusNode,
         entry?.effectiveTimeRange ?? box?.effectiveTimeRange,
       );
@@ -930,7 +965,7 @@ class OutlineCanvasState extends State<OutlineCanvas>
   void _editTitle(String id, {required bool fromBox}) {
     final node = widget.session.document.locate(id)?.node;
     if (node != null) {
-      _select(id, edit: true);
+      _select(id, edit: true, fromBox: fromBox);
       _beginEditing(id, node.title, fromBox: fromBox);
     }
   }
@@ -947,7 +982,11 @@ class OutlineCanvasState extends State<OutlineCanvas>
     final box = layout.boxesById[id];
 
     final boxHeaderRect = box?.titleRect(layout.metrics);
-    final entryTitleRect = entry?.titleTextRect(layout.metrics);
+    final entryTitleRect = entry?.titleTextRect(
+      layout.metrics,
+      showMetadata: _showMetadata,
+      hideEmptyCounts: widget.hideEmptyCounts,
+    );
 
     // Prefer the requested source, then fall back to whichever exists.
     final useBoxHeader = fromBox
@@ -1055,9 +1094,9 @@ class OutlineCanvasState extends State<OutlineCanvas>
   // ---------------------------------------------------------------------------
 
   void _select(String? id, {bool edit = false, bool fromBox = false}) {
-    final toolbarTask = fromBox && !edit ? id : null;
-    if (_toolbarTaskId != toolbarTask) {
-      setState(() => _toolbarTaskId = toolbarTask);
+    final boxId = fromBox ? id : null;
+    if (_selectedBoxId != boxId) {
+      setState(() => _selectedBoxId = boxId);
     }
     widget.session.select(id, edit: edit);
     _focusNode.requestFocus();
@@ -1094,7 +1133,16 @@ class OutlineCanvasState extends State<OutlineCanvas>
     _layoutSignature = null;
   }
 
-  void addChild(String id) {
+  String? keyboardAddTarget({required bool underEntry}) {
+    final target = _toolbarTarget(_hitLayout);
+    if (target == null) return null;
+    if (!target.isEntry) return underEntry ? null : target.node.id;
+    return underEntry
+        ? target.node.id
+        : widget.session.document.locate(target.node.id)?.parent?.id;
+  }
+
+  void addChild(String id, {bool fromKeyboard = false}) {
     _interruptViewAnimation();
     final source = _hitLayout.entriesById[id];
     final viewport = _viewportSize();
@@ -1102,9 +1150,16 @@ class OutlineCanvasState extends State<OutlineCanvas>
         ? null
         : (source.rect.top + _contentPadding.dy) * _zoom - _vertical.offset;
     final workspace = context.read<WorkspaceController>();
-    final created = workspace.addChildToActive(id);
+    final created = workspace.addChildToActive(
+      id,
+      title: context.tr('New Task'),
+    );
     if (created != null) {
       _layoutSignature = null;
+      if (fromKeyboard) {
+        _selectByKeyboard(created.id, edit: true);
+        return;
+      }
       var edit = true;
       if (sourceTop != null && viewport != null) {
         final layout = _ensureLayout();
@@ -1112,7 +1167,11 @@ class OutlineCanvasState extends State<OutlineCanvas>
         final child = layout.entriesById[created.id];
         if (parent != null && child != null) {
           _addedChildAnchor = (id: id, top: sourceTop);
-          final title = child.titleTextRect(layout.metrics);
+          final title = child.titleTextRect(
+            layout.metrics,
+            showMetadata: _showMetadata,
+            hideEmptyCounts: widget.hideEmptyCounts,
+          );
           final titleTop = sourceTop + (title.top - parent.rect.top) * _zoom;
           edit =
               titleTop >= 0 &&
@@ -1136,8 +1195,110 @@ class OutlineCanvasState extends State<OutlineCanvas>
   // Keyboard navigation
   // ---------------------------------------------------------------------------
 
+  void _selectByKeyboard(String id, {bool edit = false}) {
+    _interruptViewAnimation();
+    _select(id, edit: edit, fromBox: edit && id == _selectedBoxId);
+    _revealSelection();
+  }
+
+  // Wait for the new layout and scroll extents after adding or expanding.
+  void _revealSelection({bool enterToolbar = false}) {
+    final session = widget.session;
+    final id = session.selectedId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.session != session || session.selectedId != id) {
+        return;
+      }
+      final target = _toolbarTarget(_hitLayout);
+      final viewport = _viewportSize();
+      if (target == null || viewport == null) return;
+      final rect = target.isEntry ? target.rect : target.title;
+      final visible =
+          ((rect.topLeft + _currentCanvasOrigin) * _zoom) & (rect.size * _zoom);
+      void reveal(
+        ScrollController controller,
+        double start,
+        double end,
+        double extent, {
+        double startMargin = 24,
+      }) {
+        const margin = 24.0;
+        if (start >= startMargin && end <= extent - margin) return;
+        final delta = (start + end - extent) / 2;
+        final next = (controller.offset + delta).clamp(
+          0.0,
+          controller.position.maxScrollExtent,
+        );
+        if (next != controller.offset) controller.jumpTo(next);
+      }
+
+      reveal(_horizontal, visible.left, visible.right, viewport.width);
+      reveal(
+        _vertical,
+        visible.top,
+        visible.bottom,
+        viewport.height,
+        startMargin: _toolbarClearance,
+      );
+      if (enterToolbar) {
+        _toolFocus[TaskTool.values.first]!.requestFocus();
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void setTaskCollapsed(String id, bool collapsed) {
+    final node = widget.session.document.locate(id)?.node;
+    if (node == null || node.collapsed == collapsed) return;
+    _toggleCollapsed(id);
+    _selectByKeyboard(id);
+  }
+
+  void focusToolbar(String id) {
+    _interruptViewAnimation();
+    if (widget.session.selectedId != id) _select(id);
+    _revealSelection(enterToolbar: true);
+  }
+
+  KeyEventResult _handleToolbarKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      _focusNode.requestFocus();
+      return KeyEventResult.handled;
+    }
+    final tools = TaskTool.values;
+    final current = tools.indexWhere((tool) => _toolFocus[tool]!.hasFocus);
+    if (current < 0) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.space) {
+      final id = widget.session.selectedId;
+      if (event is KeyDownEvent && id != null) {
+        _openTaskTool(tools[current], id);
+      }
+      return KeyEventResult.handled;
+    }
+    final step = switch (key) {
+      LogicalKeyboardKey.arrowLeft || LogicalKeyboardKey.arrowUp => -1,
+      LogicalKeyboardKey.arrowRight || LogicalKeyboardKey.arrowDown => 1,
+      LogicalKeyboardKey.tab => keyboard.isShiftPressed ? -1 : 1,
+      _ => 0,
+    };
+    if (step == 0) return KeyEventResult.ignored;
+    _toolFocus[tools[(current + step) % tools.length]]!.requestFocus();
+    return KeyEventResult.handled;
+  }
+
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent || _editFocus.hasFocus) {
+    if ((event is! KeyDownEvent && event is! KeyRepeatEvent) ||
+        _editFocus.hasFocus) {
       return KeyEventResult.ignored;
     }
     final pressed = HardwareKeyboard.instance;
@@ -1149,18 +1310,23 @@ class OutlineCanvasState extends State<OutlineCanvas>
     }
 
     final key = event.logicalKey;
-    final workspace = context.read<WorkspaceController>();
     final selectedId = widget.session.selectedId;
     final document = widget.session.document;
     final location = selectedId == null ? null : document.locate(selectedId);
 
-    if (key == LogicalKeyboardKey.enter && location != null) {
-      _select(location.node.id, edit: true);
+    if ((key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter) &&
+        location != null) {
+      if (event is KeyDownEvent) {
+        _selectByKeyboard(location.node.id, edit: true);
+      }
       return KeyEventResult.handled;
     }
 
     if (key == LogicalKeyboardKey.arrowDown ||
-        key == LogicalKeyboardKey.arrowUp) {
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.home ||
+        key == LogicalKeyboardKey.end) {
       final ordered = _visibleNodes();
       if (ordered.isEmpty) {
         return KeyEventResult.handled;
@@ -1173,29 +1339,22 @@ class OutlineCanvasState extends State<OutlineCanvas>
           ? (delta > 0 ? 0 : ordered.length - 1)
           : current + delta;
       next = next.clamp(0, ordered.length - 1);
-      _select(ordered[next].node.id);
+      if (key == LogicalKeyboardKey.home) next = 0;
+      if (key == LogicalKeyboardKey.end) next = ordered.length - 1;
+      _selectByKeyboard(ordered[next].node.id);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowRight && location != null) {
-      final node = location.node;
-      if (node.children.isNotEmpty && node.collapsed) {
-        workspace.setCollapsedInActive(node.id, false);
-        _layoutSignature = null;
-        setState(() {});
-      } else if (node.children.isNotEmpty) {
-        _select(node.children.first.id);
+    if (key == LogicalKeyboardKey.arrowRight) {
+      if (location == null) {
+        _selectByKeyboard(document.mainTask.id);
+      } else if (location.node.children.isNotEmpty) {
+        if (location.node.collapsed) _toggleCollapsed(location.node.id);
+        _selectByKeyboard(location.node.children.first.id);
       }
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowLeft && location != null) {
-      final node = location.node;
-      if (node.children.isNotEmpty && !node.collapsed) {
-        workspace.setCollapsedInActive(node.id, true);
-        _layoutSignature = null;
-        setState(() {});
-      } else if (location.parent != null) {
-        _select(location.parent!.id);
-      }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      _selectByKeyboard(location?.parent?.id ?? document.mainTask.id);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.escape) {
@@ -1234,15 +1393,16 @@ class OutlineCanvasState extends State<OutlineCanvas>
   // Context menu
   // ---------------------------------------------------------------------------
 
-  static const _focusMenuItem = PopupMenuItem<String>(
-    value: 'focus',
-    child: Text('Focus'),
-  );
+  PopupMenuItem<String> get _focusMenuItem =>
+      PopupMenuItem<String>(value: 'focus', child: Text(context.tr('Focus')));
 
   Future<void> _showDependencyMenu(Offset position, String id) async {
     final session = widget.session;
-    final choice = await _menu(position, const <PopupMenuEntry<String>>[
-      PopupMenuItem<String>(value: 'open', child: Text('Open RelTask')),
+    final choice = await _menu(position, <PopupMenuEntry<String>>[
+      PopupMenuItem<String>(
+        value: 'open',
+        child: Text(context.tr('Open RelTask')),
+      ),
     ]);
     if (choice == 'open' && mounted && identical(widget.session, session)) {
       context.read<WorkspaceController>().openDependency(id);
@@ -1258,7 +1418,7 @@ class OutlineCanvasState extends State<OutlineCanvas>
     final document = session.document;
     final location = targetId == null ? null : document.locate(targetId);
     if (location == null) {
-      final choice = await _menu(globalPosition, const [_focusMenuItem]);
+      final choice = await _menu(globalPosition, [_focusMenuItem]);
       if (choice == 'focus' && mounted && identical(widget.session, session)) {
         focusTaskBox(document.mainTask.id);
       }
@@ -1267,39 +1427,66 @@ class OutlineCanvasState extends State<OutlineCanvas>
 
     final node = location.node;
     final isMain = location.parent == null;
+    final workspace = context.read<WorkspaceController>();
+    const clipboardCommands = [
+      AppCommand.copyTask,
+      AppCommand.copySubtree,
+      AppCommand.pasteTask,
+    ];
     final canAddChild =
         node.children.length < kMaxChildren && location.depth < kMaxDepth;
     final choice = await _menu(globalPosition, <PopupMenuEntry<String>>[
       PopupMenuItem<String>(
         value: 'add',
         enabled: canAddChild,
-        child: const Text('Add Child'),
+        child: Text(context.tr('Add Child')),
       ),
       if (isMain)
-        const PopupMenuItem<String>(
+        PopupMenuItem<String>(
           value: 'add-dep',
-          child: Text('Add RelTask'),
+          child: Text(context.tr('Add RelTask')),
         ),
       const PopupMenuDivider(),
       if (fromEntry) _focusMenuItem,
-      const PopupMenuItem<String>(value: 'status', child: Text('Set Status…')),
-      PopupMenuItem<String>(value: 'time', child: const Text('Set Time…')),
+      PopupMenuItem<String>(
+        value: 'status',
+        child: Text(context.tr('Set Status…')),
+      ),
+      PopupMenuItem<String>(
+        value: 'time',
+        child: Text(context.tr('Set Time…')),
+      ),
+      const PopupMenuDivider(),
+      for (final command in clipboardCommands)
+        PopupMenuItem<String>(
+          value: command.name,
+          enabled: command != AppCommand.pasteTask || workspace.hasCopiedTask,
+          child: Text(context.tr(command.label)),
+        ),
       const PopupMenuDivider(),
       PopupMenuItem<String>(
         value: 'delete',
         enabled: !isMain,
-        child: const Text('Delete'),
+        child: Text(context.tr('Delete')),
       ),
     ]);
 
     if (!mounted || !identical(widget.session, session)) {
       return;
     }
+    for (final command in clipboardCommands) {
+      if (choice == command.name) {
+        widget.onMouseShortcut(command, node.id);
+        return;
+      }
+    }
     switch (choice) {
       case 'add':
         addChild(node.id);
       case 'add-dep':
-        context.read<WorkspaceController>().addDependencyToActive();
+        context.read<WorkspaceController>().addDependencyToActive(
+          title: context.tr('New RelTask'),
+        );
       case 'focus':
         focusTaskBox(node.id);
       case 'time':
@@ -1311,26 +1498,55 @@ class OutlineCanvasState extends State<OutlineCanvas>
     }
   }
 
+  Future<void> quickStatus(String id) async {
+    final layout = _hitLayout;
+    final entry = layout.entriesById[id];
+    final box = layout.boxesById[id];
+    if (box != null && (id == _selectedBoxId || entry == null)) {
+      await _editStatus(
+        box.statusRect.center,
+        box.node,
+        box.effectiveTimeRange,
+      );
+    } else if (entry != null) {
+      await _editStatus(
+        entry.statusRect.center,
+        entry.node,
+        entry.effectiveTimeRange,
+      );
+    }
+  }
+
   Future<void> _editStatus(
-    Rect anchor,
+    Offset iconCenter,
     TaskNode node,
     TaskTimeRange? effectiveTimeRange,
   ) async {
+    _lastTitleTap = null;
+    commitTitleEdit();
+    final viewport = context.findRenderObject()! as RenderBox;
+    final center = viewport.localToGlobal(
+      (iconCenter + _currentCanvasOrigin) * _zoom,
+    );
     final session = widget.session;
-    final status = await showTaskStatusPicker(
+    final result = await showTaskStatusPicker(
       context,
-      anchor: anchor,
+      anchor: Rect.fromCenter(
+        center: center,
+        width: 17 * _zoom,
+        height: 17 * _zoom,
+      ),
       current: node.effectiveStatusAt(
         _taskTime.value,
         effectiveTimeRange: effectiveTimeRange,
       ),
     );
-    if (status == null || !mounted || !identical(widget.session, session)) {
+    if (result == null || !mounted || !identical(widget.session, session)) {
       return;
     }
     final workspace = context.read<WorkspaceController>();
     if (identical(workspace.active, session) &&
-        workspace.setStatusInActive(node.id, status)) {
+        workspace.setStatusInActive(node.id, result.status)) {
       setState(() {});
     }
   }
@@ -1549,9 +1765,12 @@ class OutlineCanvasState extends State<OutlineCanvas>
     final padX = main == null
         ? 0.0
         : math.max(0.0, viewport.width / 2 - main.center.dx);
-    final padY = main == null
-        ? 0.0
-        : math.max(0.0, viewport.height / 2 - main.center.dy);
+    // Leave enough scroll range to reveal the first title below the toolbar
+    // even when zooming out shrinks the layout's own top padding.
+    final padY = math.max(
+      _toolbarClearance / zoom - layout.metrics.verticalPadding,
+      main == null ? 0.0 : math.max(0.0, viewport.height / 2 - main.center.dy),
+    );
     var bounds = Rect.fromLTRB(
       -padX,
       -padY,
@@ -1634,99 +1853,76 @@ class OutlineCanvasState extends State<OutlineCanvas>
     );
   }
 
-  Widget _taskToolbar(
-    OutlineBox box,
-    Rect bounds,
-    Size viewport,
-    AppColors colors,
-  ) {
-    const width = 160.0;
-    const height = 38.0;
-    const gap = 8.0;
-    final details = box.node.details;
-    return Positioned.fill(
-      child: ListenableBuilder(
-        listenable: Listenable.merge([_horizontal, _vertical]),
-        child: Material(
-          color: colors.surface,
-          shadowColor: colors.shadow,
-          elevation: 5,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-            side: BorderSide(color: colors.boxBorder),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              for (final tool in TaskTool.values)
-                IconButton(
-                  tooltip: tool.label,
-                  color: tool.hasContent(details)
-                      ? colors.selection
-                      : colors.icon,
-                  iconSize: 19,
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => _openTaskTool(tool, box.id),
-                  icon: Icon(tool.icon),
-                ),
-            ],
+  _ToolbarTarget? _toolbarTarget(OutlineLayout layout) {
+    final id = widget.session.selectedId;
+    if (id == null) return null;
+    final entry = layout.entriesById[id];
+    final box = layout.boxesById[id];
+    if (entry != null && (id != _selectedBoxId || box == null)) {
+      return (
+        node: entry.node,
+        rect: entry.rect,
+        title: entry.titleRect,
+        isEntry: true,
+      );
+    }
+    if (box == null) return null;
+    return (
+      node: box.node,
+      rect: box.rect,
+      title: box.titleRect(layout.metrics),
+      isEntry: false,
+    );
+  }
+
+  static const _toolbarSize = Size(160, 38);
+  static const _topInset = 16.0;
+  static double get _toolbarClearance => _topInset + _toolbarSize.height + 8;
+
+  Widget _taskToolbar(_ToolbarTarget target, Rect rect, AppColors colors) {
+    final details = target.node.details;
+    return Positioned.fromRect(
+      rect: rect,
+      child: _ToolbarHitRegion(
+        child: MouseRegion(
+          child: Material(
+            color: colors.surface,
+            shadowColor: colors.shadow,
+            elevation: 5,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(color: colors.boxBorder),
+            ),
+            child: Focus(
+              canRequestFocus: false,
+              onKeyEvent: _handleToolbarKey,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  for (final tool in TaskTool.values)
+                    IconButton(
+                      focusNode: _toolFocus[tool],
+                      style: ButtonStyle(
+                        side: WidgetStateProperty.resolveWith(
+                          (states) => states.contains(WidgetState.focused)
+                              ? BorderSide(color: colors.selection, width: 2)
+                              : BorderSide.none,
+                        ),
+                      ),
+                      tooltip: context.tr(tool.label),
+                      color: tool.hasContent(details)
+                          ? colors.selection
+                          : colors.icon,
+                      iconSize: 19,
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _openTaskTool(tool, target.node.id),
+                      icon: Icon(tool.icon),
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
-        builder: (context, child) {
-          final scroll = Offset(
-            _horizontal.hasClients ? _horizontal.offset : 0,
-            _vertical.hasClients ? _vertical.offset : 0,
-          );
-          final topLeft = (box.rect.topLeft - bounds.topLeft) * _zoom - scroll;
-          final boxInView = topLeft & (box.rect.size * _zoom);
-          final visible = boxInView.intersect(Offset.zero & viewport);
-          if (visible.isEmpty ||
-              viewport.width < width + gap * 2 ||
-              viewport.height < height + gap * 2) {
-            return const SizedBox.shrink();
-          }
-          final above = visible.top - height - gap;
-          final below = visible.bottom + gap;
-          var left = (visible.center.dx - width / 2).clamp(
-            gap,
-            viewport.width - width - gap,
-          );
-          double top;
-          if (above >= gap) {
-            top = above;
-          } else if (below + height <= viewport.height - gap) {
-            top = below;
-          } else {
-            final title = box.titleRect(_hitLayout.metrics);
-            final titleTop = (title.top - bounds.top) * _zoom - scroll.dy;
-            final titleBottom = titleTop + title.height * _zoom;
-            final sideLeft = visible.left - width - gap;
-            final sideRight = visible.right + gap;
-            top = titleTop.clamp(gap, viewport.height - height - gap);
-            if (sideLeft >= gap) {
-              left = sideLeft;
-            } else if (sideRight + width <= viewport.width - gap) {
-              left = sideRight;
-            } else if (titleTop >= gap * 2 + height) {
-              top = gap;
-            } else if (titleBottom + height + gap * 2 <= viewport.height) {
-              top = titleBottom + gap;
-            } else {
-              return const SizedBox.shrink();
-            }
-          }
-          return Stack(
-            children: [
-              Positioned(
-                left: left,
-                top: top,
-                width: width,
-                height: height,
-                child: child!,
-              ),
-            ],
-          );
-        },
       ),
     );
   }
@@ -1797,13 +1993,16 @@ class OutlineCanvasState extends State<OutlineCanvas>
         constraints.maxHeight,
       );
       final colors = AppColors.of(context);
-      final toolbarBox =
-          _toolbarTaskId == session.selectedId &&
-              _editRect == null &&
-              !_panning &&
-              !_viewAnimation.isAnimating
-          ? layout.boxesById[_toolbarTaskId]
-          : null;
+      final showPreviews =
+          _editRect == null &&
+          !_panning &&
+          !_dragging &&
+          !_viewAnimation.isAnimating;
+      final toolbarTarget = _editRect == null ? _toolbarTarget(layout) : null;
+      final toolbarRect = toolbarTarget == null
+          ? null
+          : Offset((viewport.width - _toolbarSize.width) / 2, _topInset) &
+                _toolbarSize;
       final editedNode = layout.boxesById[_editingId]?.node;
       final editPalette = _editingBoxHeader && editedNode != null
           ? taskStylePreset(editedNode.details.style)?.colors ?? colors
@@ -1895,7 +2094,7 @@ class OutlineCanvasState extends State<OutlineCanvas>
                                       final id =
                                           entryId ??
                                           _boxAt(details.localPosition);
-                                      _select(id);
+                                      _select(id, fromBox: entryId == null);
                                       _showContextMenu(
                                         details.globalPosition,
                                         id,
@@ -1998,7 +2197,7 @@ class OutlineCanvasState extends State<OutlineCanvas>
                                               grabbedEntry: _grabbedEntry,
                                               grabbedEntryOffset: _dragOffset,
                                               editingId: _editingId,
-                                              showMetadata: zoom >= 0.65,
+                                              showMetadata: _showMetadata,
                                               hideEmptyCounts:
                                                   widget.hideEmptyCounts,
                                             ),
@@ -2080,7 +2279,7 @@ class OutlineCanvasState extends State<OutlineCanvas>
                                             AppMetrics.titleLineHeight /
                                             AppMetrics.titleFontSize,
                                       ),
-                                      decoration: const InputDecoration(
+                                      decoration: InputDecoration(
                                         isDense: true,
                                         contentPadding: EdgeInsets.symmetric(
                                           horizontal: 4,
@@ -2105,11 +2304,9 @@ class OutlineCanvasState extends State<OutlineCanvas>
               ),
             ),
           ),
-          if (toolbarBox != null)
-            _taskToolbar(toolbarBox, scrollBounds, viewport, colors),
           Positioned(
-            top: 16,
-            left: 16,
+            top: _topInset,
+            left: toolbarRect == null ? 16 : toolbarRect.right + 8,
             right: 16,
             child: Align(
               alignment: Alignment.topRight,
@@ -2118,15 +2315,6 @@ class OutlineCanvasState extends State<OutlineCanvas>
                 taskTime: _taskTime,
                 onStatusPressed: widget.onStatusPressed,
               ),
-            ),
-          ),
-          Positioned(
-            right: 164,
-            bottom: 16,
-            child: IconButton(
-              tooltip: 'Fit to Canvas',
-              onPressed: fitCanvas,
-              icon: const Icon(Icons.fit_screen),
             ),
           ),
           // Bottom-right zoom control, floating above the scroll views.
@@ -2144,22 +2332,53 @@ class OutlineCanvasState extends State<OutlineCanvas>
           ),
         ],
       );
-      return TaskPreviewBadges(
+      final previews = TaskPreviewBadges(
+        toolbarRect: toolbarRect,
         layout: layout,
+        selectedId: session.selectedId,
+        onDetailsChanged: (id, details) {
+          if (!mounted || !identical(widget.session, session)) return;
+          final workspace = context.read<WorkspaceController>();
+          if (identical(workspace.active, session)) {
+            workspace.setDetailsInActive(id, details);
+          }
+        },
         bounds: scrollBounds,
         viewport: viewport,
         zoom: zoom,
         horizontal: _horizontal,
         vertical: _vertical,
-        enabled:
-            _editRect == null &&
-            !_panning &&
-            !_dragging &&
-            !_viewAnimation.isAnimating,
+        enabled: showPreviews,
         child: canvas,
+      );
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          previews,
+          if (toolbarTarget != null && toolbarRect != null)
+            _taskToolbar(toolbarTarget, toolbarRect, colors),
+        ],
       );
     },
   );
+}
+
+/// The toolbar can overlap nearby tasks. Check modifiers at hit-test
+/// time so a shortcut click can reach that entry even before the next frame.
+class _ToolbarHitRegion extends SingleChildRenderObjectWidget {
+  const _ToolbarHitRegion({required super.child});
+
+  @override
+  RenderProxyBox createRenderObject(BuildContext context) => _ToolbarHitBox();
+}
+
+class _ToolbarHitBox extends RenderProxyBox {
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isControlPressed || keyboard.isAltPressed) return false;
+    return super.hitTest(result, position: position);
+  }
 }
 
 /// A quiet, viewport-sized backdrop that stays behind the scroll views.

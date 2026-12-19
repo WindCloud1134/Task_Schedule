@@ -1,6 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../app_language.dart';
 import '../model/task_node.dart';
+import 'app_palette.dart';
+
+const taskStatusOptions = <TaskStatus?>[...TaskStatus.values, null];
+
+String taskStatusLabel(TaskStatus? status) => status?.label ?? 'No Status';
 
 extension TaskStatusStyle on TaskStatus {
   String get label => switch (this) {
@@ -18,14 +24,46 @@ extension TaskStatusStyle on TaskStatus {
   };
 }
 
+class TaskStatusLabel extends StatelessWidget {
+  const TaskStatusLabel(this.status, {super.key});
+
+  final TaskStatus? status;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    spacing: 8,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      TaskStatusIcon(status),
+      Text(context.tr(taskStatusLabel(status))),
+    ],
+  );
+}
+
 class TaskStatusIcon extends StatelessWidget {
   const TaskStatusIcon(this.status, {super.key});
 
-  final TaskStatus status;
+  final TaskStatus? status;
 
   @override
-  Widget build(BuildContext context) =>
-      CustomPaint(size: const Size.square(18), painter: _StatusIcon(status));
+  Widget build(BuildContext context) {
+    final value = status;
+    if (value == null) {
+      return SizedBox.square(
+        dimension: 18,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: AppColors.of(context).icon, width: 2),
+          ),
+        ),
+      );
+    }
+    return CustomPaint(
+      size: const Size.square(18),
+      painter: _StatusIcon(value),
+    );
+  }
 }
 
 class _StatusIcon extends CustomPainter {
@@ -43,6 +81,7 @@ class _StatusIcon extends CustomPainter {
       status != oldDelegate.status;
 }
 
+/// Task boxes and entries leave the icon area empty for unset statuses.
 void paintTaskStatusIcon(Canvas canvas, Offset center, TaskStatus? status) {
   if (status == null) {
     return;

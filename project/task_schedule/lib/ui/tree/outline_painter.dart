@@ -106,18 +106,20 @@ class OutlinePainter extends CustomPainter {
         dependency.statusRect.center,
         dependency.node.effectiveStatusAt(now),
       );
+      final showCount =
+          showMetadata &&
+          (!hideEmptyCounts || dependency.node.children.isNotEmpty);
       _paintTitleLines(
         canvas,
         dependency.titleLines,
-        dependency.titleRect(layout.metrics),
+        dependency.titleRect(layout.metrics, showCount: showCount),
         bold: true,
         color: palette.depTaskText,
       );
-      if (showMetadata &&
-          (!hideEmptyCounts || dependency.node.children.isNotEmpty)) {
+      if (showCount) {
         _paintText(
           canvas,
-          directSubtaskCountLabel(dependency.node),
+          directSubtaskCountLabel(dependency.node, layout.metrics.language),
           dependency.countRect(layout.metrics),
           color: palette.depTaskText,
           fontSize: layout.metrics.captionFontSize,
@@ -353,7 +355,11 @@ class OutlinePainter extends CustomPainter {
       ),
     );
 
-    final titleArea = entry.titleTextRect(layout.metrics);
+    final titleArea = entry.titleTextRect(
+      layout.metrics,
+      showMetadata: showMetadata,
+      hideEmptyCounts: hideEmptyCounts,
+    );
 
     if (entry.id != editingId) {
       _paintTitleLines(canvas, entry.titleLines, titleArea, bold: false);
@@ -370,7 +376,7 @@ class OutlinePainter extends CustomPainter {
       if (showCount) {
         _paintText(
           canvas,
-          directSubtaskCountLabel(entry.node),
+          directSubtaskCountLabel(entry.node, layout.metrics.language),
           subArea,
           bold: false,
           color: colors.entrySubText,

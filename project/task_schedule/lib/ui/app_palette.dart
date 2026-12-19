@@ -15,6 +15,7 @@ AppThemePreset? taskStylePreset(TaskStyle style) => switch (style) {
 @immutable
 class AppColors extends ThemeExtension<AppColors> {
   const AppColors({
+    this.surface = Colors.white,
     required this.canvas,
     required this.gridDot,
     required this.chrome,
@@ -36,7 +37,7 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.shadow,
   });
 
-  final Color surface = Colors.white;
+  final Color surface;
   final Color mainTaskText = Colors.white;
   final Color taskUpcoming = const Color(0xFF417FE9);
   final Color taskInWindow = const Color(0xFF24B780);
@@ -193,10 +194,41 @@ enum AppThemePreset {
       icon: Color(0xFF685475),
       shadow: Color(0x304E345F),
     ),
+  ),
+  black(
+    'Black',
+    AppColors(
+      surface: Color(0xFF191C21),
+      canvas: Color(0xFF0E1013),
+      gridDot: Color(0xFF292F38),
+      chrome: Color(0xFF15181C),
+      mainTaskFill: Color(0xFF26354B),
+      mainTaskSubText: Color(0xFFC6D7EF),
+      subTaskFill: Color(0xFF242B35),
+      depTaskFill: Color(0xFF243131),
+      depTaskText: Color(0xFFCBE5DD),
+      depConnector: Color(0xFF81ADA0),
+      connector: Color(0xFF778AA5),
+      entryFill: Color(0xFF1F252E),
+      selectedFill: Color(0xFF2C3D56),
+      boxBorder: Color(0xFF3C4756),
+      toolbarBorder: Color(0xFF303844),
+      selection: Color(0xFFA0BCF1),
+      entryText: Color(0xFFF4F6FA),
+      entrySubText: Color(0xFFB9C3D2),
+      icon: Color(0xFFCCD5E2),
+      shadow: Color(0x66000000),
+    ),
+    Brightness.dark,
   );
 
-  const AppThemePreset(this.label, this.colors);
+  const AppThemePreset(
+    this.label,
+    this.colors, [
+    this.brightness = Brightness.light,
+  ]);
 
   final String label;
   final AppColors colors;
+  final Brightness brightness;
 }

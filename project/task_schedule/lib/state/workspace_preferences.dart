@@ -2,10 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 
+import '../services/task_file_protection.dart';
 import '../services/user_preferences.dart';
 import 'document_session.dart';
 
+typedef AutoSaveSettings = ({bool enabled, int intervalMinutes});
+
 class WorkspacePreferences {
+  static const autoSaveDefaults = (enabled: false, intervalMinutes: 5);
+  static const maxAutoSaveMinutes = 1440;
   WorkspacePreferences([this.file]);
 
   final File? file;
@@ -15,6 +20,7 @@ class WorkspacePreferences {
   final recoveryDrafts = <Map<String, dynamic>>[];
   List<Map<String, dynamic>> currentDrafts = const [];
   bool hideEmptyCounts = true;
+  AutoSaveSettings autoSave = autoSaveDefaults;
   Future<void> _pending = Future<void>.value();
 
   static Future<WorkspacePreferences> open() async {
@@ -29,6 +35,18 @@ class WorkspacePreferences {
       if (data is Map<String, dynamic>) {
         // Older builds persisted their show-by-default value on every write.
         preferences.hideEmptyCounts = data['showEmptySubtaskCounts'] != true;
+        if (data['autoSave'] case final Map settings) {
+          final interval = settings['intervalMinutes'];
+          preferences.autoSave = (
+            enabled: settings['enabled'] == true,
+            intervalMinutes:
+                interval is int &&
+                    interval >= 1 &&
+                    interval <= maxAutoSaveMinutes
+                ? interval
+                : autoSaveDefaults.intervalMinutes,
+          );
+        }
         if (data['drafts'] case final List drafts) {
           preferences.recoveryDrafts.addAll(
             drafts.whereType<Map<String, dynamic>>(),
@@ -90,22 +108,38 @@ class WorkspacePreferences {
         : null;
   }
 
-  Future<void> persist() {
+  Future<void> persist({bool reportError = false}) {
     final target = file;
     if (target == null) return Future.value();
-    final data = jsonEncode({
-      'recent': recent,
-      'tabs': tabs,
-      'activeIndex': activeIndex,
-      'showEmptySubtaskCounts': !hideEmptyCounts,
-      'drafts': [...recoveryDrafts, ...currentDrafts],
+    final write = _pending.then((_) {
+      final drafts = [...recoveryDrafts, ...currentDrafts].map((draft) {
+        final document = draft['document'];
+        if (document is! Map<String, dynamic>) return draft;
+        try {
+          return {
+            'path': draft['path'],
+            'protectedDocument': base64Encode(
+              protectTaskFile(utf8.encode(jsonEncode(document))),
+            ),
+          };
+        } on FormatException catch (error) {
+          throw FileSystemException(error.message, target.path);
+        }
+      }).toList();
+      final data = jsonEncode({
+        'recent': recent,
+        'tabs': tabs,
+        'activeIndex': activeIndex,
+        'showEmptySubtaskCounts': !hideEmptyCounts,
+        'autoSave': {
+          'enabled': autoSave.enabled,
+          'intervalMinutes': autoSave.intervalMinutes,
+        },
+        'drafts': drafts,
+      });
+      return writePreferenceFile(target, data);
     });
-    return _pending = _pending.then((_) async {
-      try {
-        await writePreferenceFile(target, data);
-      } on IOException {
-        // Preferences are optional on machines with restricted profiles.
-      }
-    });
+    _pending = write.onError<IOException>((_, _) {});
+    return reportError ? write : _pending;
   }
 }

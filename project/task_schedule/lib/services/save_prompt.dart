@@ -3,6 +3,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../app_language.dart';
 import '../state/document_session.dart';
 import '../state/workspace_controller.dart';
 
@@ -19,26 +20,31 @@ Future<SavePromptAction?> showSavePrompt(
     barrierDismissible: false,
     builder: (dialogContext) {
       return AlertDialog(
-        title: const Text('Unsaved changes', style: TextStyle(fontSize: 16)),
+        title: Text(
+          context.tr('Unsaved changes'),
+          style: TextStyle(fontSize: 16),
+        ),
         content: Text(
-          'Do you want to save the changes you made to "$displayName"?',
+          context.isChinese
+              ? '是否保存对“$displayName”的修改？'
+              : 'Do you want to save the changes you made to "$displayName"?',
           style: const TextStyle(fontSize: 13),
         ),
         actions: <Widget>[
           TextButton(
             onPressed: () =>
                 Navigator.of(dialogContext).pop(SavePromptAction.cancel),
-            child: const Text('Cancel'),
+            child: Text(context.tr('Cancel')),
           ),
           TextButton(
             onPressed: () =>
                 Navigator.of(dialogContext).pop(SavePromptAction.discard),
-            child: const Text("Don't Save"),
+            child: Text(context.tr("Don't Save")),
           ),
           FilledButton(
             onPressed: () =>
                 Navigator.of(dialogContext).pop(SavePromptAction.save),
-            child: const Text('Save'),
+            child: Text(context.tr('Save')),
           ),
         ],
       );
@@ -52,7 +58,10 @@ Future<bool> confirmCloseSession(
   WorkspaceController workspace,
   DocumentSession session,
 ) async {
-  final action = await showSavePrompt(context, session.fileDisplayName);
+  final action = await showSavePrompt(
+    context,
+    session.filePath == null ? context.tr('Untitled') : session.fileDisplayName,
+  );
   switch (action) {
     case SavePromptAction.save:
       final outcome = await workspace.save(session);
@@ -88,11 +97,12 @@ Future<void> closeDocumentTab(
   BuildContext context,
   WorkspaceController workspace,
   DocumentSession session,
-) async {
+) => workspace.whileAutoSavePaused(() async {
+  if (!context.mounted || !workspace.sessions.contains(session)) return;
   if (session.dirty &&
       workspace.isLastTabForFile(session) &&
       !await confirmCloseSession(context, workspace, session)) {
     return;
   }
   workspace.close(session);
-}
+});

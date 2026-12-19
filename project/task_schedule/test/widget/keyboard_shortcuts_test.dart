@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:task_schedule/model/task_node.dart';
 import 'package:task_schedule/state/shortcut_preferences.dart';
 import 'package:task_schedule/state/workspace_controller.dart';
 import 'package:task_schedule/ui/shell/app_shell.dart';
@@ -26,6 +27,13 @@ Future<void> pressControl(
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
   }
   await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pumpAndSettle();
+}
+
+Future<void> pressAlt(WidgetTester tester, LogicalKeyboardKey key) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+  await tester.sendKeyEvent(key);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
   await tester.pumpAndSettle();
 }
 
@@ -63,12 +71,180 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('keyboard-only creation distinguishes a box, sibling and child', (
+    tester,
+  ) async {
+    await pumpShell(tester);
+    final session = workspace.active!;
+    final root = session.document.mainTask;
+    Future<void> name(String title) async {
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.enterText(find.byType(TextField), title);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+    }
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(session.selectedId, root.id);
+    await pressAlt(tester, LogicalKeyboardKey.enter);
+    expect(root.children, isEmpty);
+    await pressControl(tester, LogicalKeyboardKey.enter);
+    await name('First');
+    await pressControl(tester, LogicalKeyboardKey.enter);
+    await name('Second');
+    expect(root.children.map((task) => task.title), ['First', 'Second']);
+    final branch = root.children.last;
+    await pressAlt(tester, LogicalKeyboardKey.enter);
+    await name('Nested');
+    expect(branch.children.single.title, 'Nested');
+    expect(branch.collapsed, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(session.selectedId, branch.id);
+    expect(branch.collapsed, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f6);
+    await tester.pumpAndSettle();
+    await pressControl(tester, LogicalKeyboardKey.enter);
+    await name('From box');
+    expect(branch.children.map((task) => task.title), ['Nested', 'From box']);
+    expect(root.children, hasLength(2));
+  });
+
+  testWidgets(
+    'arrows navigate levels while Ctrl+arrows change expansion in place',
+    (tester) async {
+      final session = workspace.active!;
+      final doc = session.document;
+      final branch = doc.addChild(doc.mainTask.id)!;
+      final child = doc.addChild(branch.id)!;
+      await pumpShell(tester);
+      Future<void> key(LogicalKeyboardKey value) async {
+        await tester.sendKeyEvent(value);
+        await tester.pumpAndSettle();
+      }
+
+      await key(LogicalKeyboardKey.home);
+      await key(LogicalKeyboardKey.arrowRight);
+      expect(session.selectedId, branch.id);
+      await pressControl(tester, LogicalKeyboardKey.arrowLeft);
+      expect(branch.collapsed, isTrue);
+      expect(session.selectedId, branch.id);
+      await pressControl(tester, LogicalKeyboardKey.arrowRight);
+      expect(branch.collapsed, isFalse);
+      expect(session.selectedId, branch.id);
+      await pressControl(tester, LogicalKeyboardKey.arrowLeft);
+      await key(LogicalKeyboardKey.arrowRight);
+      expect(session.selectedId, child.id);
+      expect(branch.collapsed, isFalse);
+      await key(LogicalKeyboardKey.arrowLeft);
+      expect(session.selectedId, branch.id);
+      await key(LogicalKeyboardKey.arrowLeft);
+      expect(session.selectedId, doc.mainTask.id);
+      expect(branch.collapsed, isFalse);
+      await key(LogicalKeyboardKey.end);
+      expect(session.selectedId, child.id);
+      await pressControl(tester, LogicalKeyboardKey.arrowRight);
+      expect(child.collapsed, isFalse);
+      await pressControl(tester, LogicalKeyboardKey.arrowLeft);
+      expect(child.collapsed, isTrue);
+    },
+  );
+
+  testWidgets(
+    'Alt+Left enters the task toolbar and Escape returns to the selection',
+    (tester) async {
+      final session = workspace.active!;
+      final doc = session.document;
+      final child = doc.addChild(doc.mainTask.id)!;
+      await pumpShell(tester);
+      Future<void> key(LogicalKeyboardKey value) async {
+        await tester.sendKeyEvent(value);
+        await tester.pumpAndSettle();
+      }
+
+      bool focused(String label) => tester
+          .widget<IconButton>(
+            find.byWidgetPredicate(
+              (widget) => widget is IconButton && widget.tooltip == label,
+            ),
+          )
+          .focusNode!
+          .hasPrimaryFocus;
+      await key(LogicalKeyboardKey.home);
+      await pressAlt(tester, LogicalKeyboardKey.arrowLeft);
+      expect(focused('Websites'), isTrue);
+      await key(LogicalKeyboardKey.arrowLeft);
+      expect(focused('File Links'), isTrue);
+      await key(LogicalKeyboardKey.tab);
+      expect(focused('Websites'), isTrue);
+      await key(LogicalKeyboardKey.escape);
+      expect(session.selectedId, doc.mainTask.id);
+      await key(LogicalKeyboardKey.arrowRight);
+      expect(session.selectedId, child.id);
+      await pressAlt(tester, LogicalKeyboardKey.arrowLeft);
+      expect(focused('Websites'), isTrue);
+      await key(LogicalKeyboardKey.arrowDown);
+      expect(focused('Note'), isTrue);
+      await key(LogicalKeyboardKey.enter);
+      expect(find.text('Task note'), findsOneWidget);
+      await key(LogicalKeyboardKey.escape);
+      expect(session.selectedId, child.id);
+      await key(LogicalKeyboardKey.arrowLeft);
+      expect(session.selectedId, doc.mainTask.id);
+    },
+  );
+
+  testWidgets('keyboard selection scrolls into view and edits the new row', (
+    tester,
+  ) async {
+    final session = workspace.active!;
+    final doc = session.document;
+    for (var i = 0; i < 27; i++) {
+      doc.addChild(doc.mainTask.id);
+    }
+    await pumpShell(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.end);
+    await tester.pumpAndSettle();
+    expect(session.selectedId, doc.mainTask.children.last.id);
+    expect(find.byTooltip('Note').hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.home);
+    await tester.pumpAndSettle();
+    await pressControl(tester, LogicalKeyboardKey.numpadEnter);
+    expect(doc.mainTask.children, hasLength(28));
+    expect(find.byType(TextField).hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(session.selectedId, doc.mainTask.children.last.id);
+    expect(find.byTooltip('Note').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('Ctrl+E accepts arrow selection without a mouse', (tester) async {
+    final doc = workspace.activeDocument!;
+    final child = doc.addChild(doc.mainTask.id)!
+      ..status = TaskStatus.notStarted;
+    await pumpShell(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.end);
+    await tester.pumpAndSettle();
+    await pressControl(tester, LogicalKeyboardKey.keyE);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(child.status, TaskStatus.inProgress);
+    expect(doc.mainTask.status, isNull);
+    expect(workspace.active!.selectedId, child.id);
+  });
+
   testWidgets('the default tab shortcuts work on startup and wrap', (
     tester,
   ) async {
     await pumpShell(tester);
     final first = workspace.active;
-    await pressControl(tester, LogicalKeyboardKey.keyN);
+    final related = workspace.activeDocument!.addDependency();
+    workspace.openDependency(related.mainTask.id);
+    await tester.pumpAndSettle();
     final second = workspace.active;
     expect(workspace.sessions, [first, second]);
     await pressControl(tester, LogicalKeyboardKey.pageDown);
@@ -77,6 +253,149 @@ void main() {
     expect(workspace.active, same(second));
     await pressControl(tester, LogicalKeyboardKey.keyW);
     expect(workspace.sessions, [first]);
+  });
+
+  testWidgets(
+    'copy shortcuts capture a task or its whole subtree across tabs',
+    (tester) async {
+      final session = workspace.active!;
+      final doc = session.document;
+      final source = doc.addChild(doc.mainTask.id, title: 'Review')!;
+      final child = doc.addChild(source.id, title: 'Check')!;
+      doc.addChild(child.id, title: 'Verify');
+      source.collapsed = true;
+      final target = doc.addChild(doc.mainTask.id)!;
+      await pumpShell(tester);
+      await pressControl(tester, LogicalKeyboardKey.keyC);
+      expect(workspace.hasCopiedTask, isFalse);
+      session.select(source.id);
+      await pressControl(tester, LogicalKeyboardKey.keyC);
+      expect(session.dirty, isFalse);
+      expect(doc.canUndo, isFalse);
+      session.select(target.id);
+      await pressControl(tester, LogicalKeyboardKey.keyV);
+      expect(target.children.single.title, 'Review');
+      expect(target.children.single.children, isEmpty);
+      expect(target.collapsed, isFalse);
+      expect(session.selectedId, target.id);
+      expect(session.dirty, isTrue);
+
+      session.select(source.id);
+      await pressControl(tester, LogicalKeyboardKey.keyC, shift: true);
+      workspace.renameInActive(source.id, 'Changed');
+      final related = workspace.addDependencyToActive()!;
+      final other = workspace.openDependency(related.mainTask.id)!;
+      final root = other.document.mainTask;
+      other.select(root.id);
+      await tester.pumpAndSettle();
+      await pressControl(tester, LogicalKeyboardKey.keyV);
+      final copy = root.children.single;
+      expect(copy.title, 'Review');
+      expect(copy.children.single.children.single.title, 'Verify');
+      expect(copy.collapsed, isTrue);
+      await pressControl(tester, LogicalKeyboardKey.keyZ);
+      expect(other.document.mainTask.children, isEmpty);
+      await pressControl(tester, LogicalKeyboardKey.keyY);
+      expect(other.document.mainTask.children.single.id, copy.id);
+      await pressControl(tester, LogicalKeyboardKey.keyV);
+      expect(other.document.mainTask.children, hasLength(2));
+      expect(other.document.mainTask.children.last.id, isNot(copy.id));
+    },
+  );
+
+  testWidgets(
+    'copy from an entry menu and paste from Edit into another entry',
+    (tester) async {
+      final doc = workspace.activeDocument!;
+      final source = doc.addChild(doc.mainTask.id, title: 'Source')!;
+      final target = doc.addChild(doc.mainTask.id, title: 'Target')!;
+      await pumpShell(tester);
+      final drawing = find.byWidgetPredicate(
+        (widget) => widget is CustomPaint && widget.painter is OutlinePainter,
+      );
+      final layout =
+          (tester.widget<CustomPaint>(drawing).painter! as OutlinePainter)
+              .layout;
+      Offset point(String id) => tester
+          .renderObject<RenderBox>(drawing)
+          .localToGlobal(layout.entriesById[id]!.rect.center);
+      await tester.tapAt(
+        point(source.id),
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Copy with Subtasks'), findsOneWidget);
+      await tester.tap(find.text('Copy Task Only'));
+      await tester.pumpAndSettle();
+      await tester.tapAt(point(target.id), kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Paste as Subtask'));
+      await tester.pumpAndSettle();
+      expect(target.children.single.title, source.title);
+      expect(target.children.single.id, isNot(source.id));
+    },
+  );
+
+  testWidgets('Ctrl+E anchors to the selected box or entry and edits only it', (
+    tester,
+  ) async {
+    final session = workspace.active!;
+    final document = session.document;
+    final root = document.mainTask;
+    final task = document.addChild(root.id)!;
+    final leaf = document.addChild(task.id)!;
+    leaf.status = TaskStatus.failed;
+    session.setZoom(0.85);
+    await pumpShell(tester);
+
+    final drawing = find.byWidgetPredicate(
+      (widget) => widget is CustomPaint && widget.painter is OutlinePainter,
+    );
+    final layout =
+        (tester.widget<CustomPaint>(drawing).painter! as OutlinePainter).layout;
+    Offset screen(Offset point) =>
+        tester.renderObject<RenderBox>(drawing).localToGlobal(point);
+    Finder option(TaskStatus? status) =>
+        find.byKey(ValueKey<TaskStatus?>(status));
+    Future<void> open(Offset target, Offset icon) async {
+      await tester.tapAt(screen(target), kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      await pressControl(tester, LogicalKeyboardKey.keyE);
+      final first = tester.getRect(option(TaskStatus.notStarted));
+      final last = tester.getRect(option(null));
+      expect(first.right, lessThan(screen(icon).dx));
+      expect(first.right, greaterThan(screen(icon).dx - 30));
+      expect((first.top + last.bottom) / 2, closeTo(screen(icon).dy, 0.5));
+      expect(find.text('Apply To'), findsNothing);
+    }
+
+    await pressControl(tester, LogicalKeyboardKey.keyE);
+    expect(option(null), findsNothing);
+    final entry = layout.entriesById[task.id]!;
+    await open(entry.rect.center, entry.statusRect.center);
+    await tester.tap(option(TaskStatus.completed));
+    await tester.pumpAndSettle();
+    expect(task.status, TaskStatus.completed);
+    expect(leaf.status, TaskStatus.failed);
+    expect(root.status, isNull);
+
+    final box = layout.boxesById[task.id]!;
+    await open(box.titleRect(layout.metrics).center, box.statusRect.center);
+    await tester.tap(option(null));
+    await tester.pumpAndSettle();
+    expect(task.status, isNull);
+    expect(leaf.status, TaskStatus.failed);
+    expect(session.selectedId, task.id);
+
+    final leafEntry = layout.entriesById[leaf.id]!;
+    await open(leafEntry.rect.center, leafEntry.statusRect.center);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(option(null), findsNothing);
+    expect(leaf.status, TaskStatus.failed);
   });
 
   testWidgets(
@@ -89,6 +408,8 @@ void main() {
       expect(title, findsOneWidget);
 
       await tester.enterText(title, 'First task');
+      await pressControl(tester, LogicalKeyboardKey.keyE);
+      expect(find.byKey(const ValueKey<TaskStatus?>(null)), findsNothing);
       await pressControl(tester, LogicalKeyboardKey.keyN);
       expect(workspace.sessions, hasLength(1));
       expect(title, findsOneWidget);
@@ -320,10 +641,12 @@ void main() {
     expect(find.text('Ctrl+Shift+N'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
+    final original = workspace.active;
     await pressControl(tester, LogicalKeyboardKey.keyN);
-    expect(workspace.sessions, hasLength(1));
+    expect(workspace.sessions.single, same(original));
     await pressControl(tester, LogicalKeyboardKey.keyN, shift: true);
-    expect(workspace.sessions, hasLength(2));
+    final replacement = workspace.sessions.single;
+    expect(replacement, isNot(same(original)));
 
     await pressControl(tester, LogicalKeyboardKey.comma);
     await tester.tap(find.text('Restore Defaults'));
@@ -331,7 +654,79 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Apply'));
     await tester.pumpAndSettle();
     await pressControl(tester, LogicalKeyboardKey.keyN);
-    expect(workspace.sessions, hasLength(3));
+    expect(workspace.sessions.single, isNot(same(replacement)));
+  });
+
+  testWidgets('shortcut settings omit menu-only actions by default', (
+    tester,
+  ) async {
+    await pumpShell(tester);
+    await pressControl(tester, LogicalKeyboardKey.comma);
+
+    for (final command in [
+      AppCommand.exit,
+      AppCommand.fitCanvas,
+      AppCommand.hideEmptyCounts,
+      AppCommand.importExcel,
+      AppCommand.importLegacyTask,
+      AppCommand.exportSvg,
+      AppCommand.exportExcel,
+      AppCommand.recentFiles,
+      AppCommand.restoreWorkspace,
+      AppCommand.recoverDrafts,
+      AppCommand.theme,
+      AppCommand.taskBoxSpacing,
+    ]) {
+      expect(find.byKey(ValueKey(command)), findsNothing);
+    }
+    for (final command in AppCommand.values.where(
+      (c) => c.defaults.isNotEmpty,
+    )) {
+      expect(find.byKey(ValueKey(command)), findsOneWidget);
+    }
+    expect(find.text('Unassigned'), findsNothing);
+  });
+
+  testWidgets('older custom bindings stay editable until cleared and applied', (
+    tester,
+  ) async {
+    const custom = ShortcutBinding.key(LogicalKeyboardKey.f8);
+    final shortcuts = ShortcutPreferences(
+      bindings: defaultShortcuts()
+        ..[AppCommand.exit] = [custom]
+        ..[AppCommand.newFile] = [],
+    );
+    await pumpShell(tester, shortcuts: shortcuts);
+    await pressControl(tester, LogicalKeyboardKey.comma);
+    final exit = find.byKey(const ValueKey(AppCommand.exit));
+    final newFile = find.byKey(const ValueKey(AppCommand.newFile));
+    expect(
+      find.descendant(of: exit, matching: find.text('F8')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: newFile, matching: find.text('Unassigned')),
+      findsOneWidget,
+    );
+    await tester.tap(newFile);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.f8);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('is assigned to Exit'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    final clear = find.byTooltip('Clear Exit');
+    await tester.ensureVisible(clear);
+    await tester.pumpAndSettle();
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    expect(exit, findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Apply'));
+    await tester.pumpAndSettle();
+    await pressControl(tester, LogicalKeyboardKey.comma);
+    expect(exit, findsNothing);
+    expect(newFile, findsOneWidget);
+    expect(shortcuts.bindings[AppCommand.exit], isEmpty);
   });
 
   testWidgets(
@@ -407,6 +802,7 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
     await tester.pumpAndSettle();
     expect(find.text('Alt+Right Click'), findsOneWidget);
+    final original = workspace.active;
     await tester.tap(find.widgetWithText(FilledButton, 'Apply'));
     await tester.pumpAndSettle();
     await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
@@ -417,8 +813,48 @@ void main() {
     );
     await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
     await tester.pumpAndSettle();
-    expect(workspace.sessions, hasLength(2));
+    expect(workspace.sessions.single, isNot(same(original)));
   });
+
+  test(
+    'older mouse bindings gain Enter shortcuts unless already assigned',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'task_shortcuts_',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final file = File('${directory.path}/shortcuts.json');
+      await file.writeAsString(
+        jsonEncode({
+          'version': 2,
+          'addChild': [
+            {'mouse': 'left', 'ctrl': true, 'shift': true},
+          ],
+          'addEntryChild': [
+            {'mouse': 'right', 'alt': true},
+          ],
+          'rename': [
+            {'key': LogicalKeyboardKey.enter.keyId, 'alt': true},
+          ],
+        }),
+      );
+      final bindings = (await ShortcutPreferences.load(file)).bindings;
+      expect(bindings[AppCommand.addChild], const [
+        ShortcutBinding.mouse(
+          ShortcutMouseButton.left,
+          control: true,
+          shift: true,
+        ),
+        ShortcutBinding.key(LogicalKeyboardKey.enter, control: true),
+      ]);
+      expect(bindings[AppCommand.addEntryChild], const [
+        ShortcutBinding.mouse(ShortcutMouseButton.right, alt: true),
+      ]);
+      expect(bindings[AppCommand.rename], const [
+        ShortcutBinding.key(LogicalKeyboardKey.enter, alt: true),
+      ]);
+    },
+  );
 
   test('saved bindings and unassigned commands survive a reload', () async {
     final directory = await Directory.systemTemp.createTemp('task_shortcuts_');

@@ -17,6 +17,7 @@ library;
 import 'dart:math' as math;
 import 'dart:ui';
 
+import '../../app_language.dart';
 import '../../model/task_node.dart';
 import '../app_theme.dart';
 
@@ -33,6 +34,7 @@ Rect _statusTarget(Rect frame) => Rect.fromCenter(
 /// Metrics the layout uses. The UI passes the same values to its painter.
 class OutlineMetrics {
   const OutlineMetrics({
+    this.language = AppLanguage.english,
     this.columnGap = AppMetrics.columnGap,
     this.boxMinWidth = 200,
     this.boxWidth,
@@ -54,6 +56,7 @@ class OutlineMetrics {
     this.captionGap = 16,
   });
 
+  final AppLanguage language;
   final double columnGap;
   final double boxMinWidth;
   final double? boxWidth;
@@ -174,17 +177,24 @@ class OutlineEntry {
   int get captionLineCount =>
       hasSubLine ? 1 + (timeOnSeparateLines ? timeLines.length : 0) : 0;
 
-  Rect titleTextRect(OutlineMetrics metrics) => Rect.fromLTRB(
-    titleRect.left,
-    titleRect.top,
-    titleRect.right,
-    titleRect.bottom - captionLineCount * metrics.subLineHeight,
-  );
+  Rect titleTextRect(
+    OutlineMetrics metrics, {
+    bool showMetadata = true,
+    bool hideEmptyCounts = false,
+  }) {
+    if (!showMetadata ||
+        (hideEmptyCounts && node.children.isEmpty && timeLines.isEmpty)) {
+      return titleRect;
+    }
+    return Rect.fromLTRB(
+      titleRect.left,
+      titleRect.top,
+      titleRect.right,
+      titleRect.bottom - captionLineCount * metrics.subLineHeight,
+    );
+  }
 
-  /// Whether the "N subtasks" caption is drawn under the title.
-  ///
-  /// Always true: the caption is shown even for a task with no children, where
-  /// it reads "0 subtasks".
+  /// Whether the row reserves space for a caption under its title.
   final bool hasSubLine;
 
   /// Whether this row shows a collapse chevron.
@@ -233,16 +243,17 @@ class OutlineDependency {
 
   Rect get statusRect => _statusTarget(rect);
 
-  Rect titleRect(OutlineMetrics metrics) => Rect.fromLTRB(
-    rect.left + math.max(metrics.boxPadding, _statusTitleInset),
-    rect.top + metrics.boxPadding,
-    rect.right - math.max(metrics.boxPadding, _statusTitleInset),
-    rect.bottom - metrics.boxPadding - metrics.subLineHeight,
-  );
+  Rect titleRect(OutlineMetrics metrics, {bool showCount = true}) =>
+      Rect.fromLTRB(
+        rect.left + math.max(metrics.boxPadding, _statusTitleInset),
+        showCount ? rect.top + metrics.boxPadding : rect.top,
+        rect.right - math.max(metrics.boxPadding, _statusTitleInset),
+        showCount ? countRect(metrics).top : rect.bottom,
+      );
 
   Rect countRect(OutlineMetrics metrics) => Rect.fromLTWH(
     rect.left + metrics.boxPadding,
-    rect.bottom - metrics.boxPadding - metrics.subLineHeight,
+    rect.bottom - metrics.boxPadding / 2 - metrics.subLineHeight,
     rect.width - metrics.boxPadding * 2,
     metrics.subLineHeight,
   );
@@ -403,7 +414,7 @@ double _captionWidthFor(
 ) {
   final range = child.timeRangeLabel;
   final leftWidth = measureText(
-    directSubtaskCountLabel(child),
+    directSubtaskCountLabel(child, metrics.language),
     metrics.captionFontSize,
   );
   if (range == null) {
@@ -413,9 +424,11 @@ double _captionWidthFor(
   return leftWidth + rightWidth + metrics.captionGap;
 }
 
-String directSubtaskCountLabel(TaskNode task) {
-  final count = task.children.length;
-  return '$count ${count == 1 ? 'subtask' : 'subtasks'}';
+String directSubtaskCountLabel(
+  TaskNode task, [
+  AppLanguage language = AppLanguage.english,
+]) {
+  return language.subtaskCount(task.children.length);
 }
 
 double _measureTitleWidth(
@@ -542,14 +555,20 @@ List<TaskNode> _layoutChildren(TaskNode node, String? excludedEntryId) {
   return node.children.where((child) => child.id != excludedEntryId).toList();
 }
 
-_SubtreeGeometry _measureSubtree(
+typedef _BoxHeader = ({
+  double width,
+  double height,
+  List<String> title,
+  List<String> time,
+});
+
+_BoxHeader _measureBoxHeader(
   TaskNode node,
+  List<TaskNode> children,
   OutlineMetrics metrics,
   TextWidthMeasurer measureText,
   TextWidthMeasurer measureBoldText,
-  String? excludedEntryId,
 ) {
-  final children = _layoutChildren(node, excludedEntryId);
   final width =
       metrics.boxWidth ??
       _boxWidthFor(node, children, metrics, measureText, measureBoldText);
@@ -572,6 +591,25 @@ _SubtreeGeometry _measureSubtree(
     metrics.headerHeight,
     _titleHeight(title, metrics) + 12 + time.length * metrics.subLineHeight,
   );
+  return (width: width, height: headerHeight, title: title, time: time);
+}
+
+_SubtreeGeometry _measureSubtree(
+  TaskNode node,
+  OutlineMetrics metrics,
+  TextWidthMeasurer measureText,
+  TextWidthMeasurer measureBoldText,
+  String? excludedEntryId,
+) {
+  final children = _layoutChildren(node, excludedEntryId);
+  final header = _measureBoxHeader(
+    node,
+    children,
+    metrics,
+    measureText,
+    measureBoldText,
+  );
+  final (:width, height: headerHeight, :title, :time) = header;
   // A collapsed box keeps its frame but drops its contents, so it measures like
   // a leaf: header plus padding, no rows.
   if (children.isEmpty || node.collapsed) {
@@ -854,6 +892,7 @@ OutlineLayout computeOutlineLayout(
     dependencies,
     boxes.first.rect,
     metrics,
+    measureText,
     measureHeader,
   );
 
@@ -955,51 +994,30 @@ List<OutlineDependency> _placeDependencies(
   Rect mainRect,
   OutlineMetrics metrics,
   TextWidthMeasurer measureText,
+  TextWidthMeasurer measureBoldText,
 ) {
   final boxes = <OutlineDependency>[];
-  final dependencies = nodes.toList();
-  final width = metrics.boxWidth;
-  final inset = math.max(metrics.boxPadding, _statusTitleInset) * 2 + 4;
-  var columnWidth = width ?? metrics.boxMinWidth;
-  if (width == null) {
-    for (final node in dependencies) {
-      columnWidth = math.max(
-        columnWidth,
-        _measureTitleWidth(node, metrics.titleFontSize, measureText) + inset,
-      );
-    }
-    columnWidth = math.min(
-      columnWidth,
-      math.max(metrics.boxMinWidth, AppMetrics.boxAutoMaxWidth),
-    );
-  }
+  final right = mainRect.left - metrics.columnGap;
   var top = 0.0;
-  for (final node in dependencies) {
-    final title = _wrapLines(
-      node.titleLines,
-      columnWidth - inset,
-      metrics.titleFontSize,
+  for (final node in nodes) {
+    final header = _measureBoxHeader(
+      node,
+      const [],
+      metrics,
       measureText,
+      measureBoldText,
     );
-    final height =
-        math.max(metrics.headerHeight, _titleHeight(title, metrics) + 12) +
-        metrics.boxPadding * 2 +
-        metrics.subLineHeight;
-    boxes.add(OutlineDependency(node, Rect.fromLTWH(0, top, 0, height), title));
+    final height = header.height + metrics.boxPadding * 2;
+    final rect = Rect.fromLTWH(right - header.width, top, header.width, height);
+    boxes.add(OutlineDependency(node, rect, header.title));
     top += height + metrics.subtreeGap;
   }
-  final left = mainRect.left - metrics.columnGap - columnWidth;
   final offsetY = mainRect.center.dy - (top - metrics.subtreeGap) / 2;
-  return <OutlineDependency>[
+  return [
     for (final box in boxes)
       OutlineDependency(
         box.node,
-        Rect.fromLTWH(
-          left,
-          box.rect.top + offsetY,
-          columnWidth,
-          box.rect.height,
-        ),
+        box.rect.translate(0, offsetY),
         box.titleLines,
       ),
   ];

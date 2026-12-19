@@ -108,7 +108,7 @@ List<int> encodeTaskSvg(OutlineLayout layout, AppColors colors) {
       lines(entry.titleLines, title, palette.entryText);
       if (entry.hasSubLine) {
         final metadata = [
-          directSubtaskCountLabel(entry.node),
+          directSubtaskCountLabel(entry.node, metrics.language),
           ?entry.node.timeRangeLabel,
         ].join('   ');
         lines(
@@ -129,7 +129,7 @@ List<int> encodeTaskSvg(OutlineLayout layout, AppColors colors) {
       bold: true,
     );
     lines(
-      [directSubtaskCountLabel(related.node)],
+      [directSubtaskCountLabel(related.node, metrics.language)],
       related.countRect(metrics),
       colors.depTaskText,
       size: 12,

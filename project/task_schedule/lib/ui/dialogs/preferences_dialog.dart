@@ -2,14 +2,17 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../../app_language.dart';
 import '../../state/shortcut_preferences.dart';
+import '../../state/workspace_preferences.dart';
 import '../app_palette.dart';
 import '../layout_preferences.dart';
 import 'layout_settings_panel.dart';
 import 'shortcut_settings_panel.dart';
 
-enum PreferencesSection { shortcuts, layout }
+enum PreferencesSection { shortcuts, layout, autoSave }
 
 class PreferencesDialog extends StatefulWidget {
   const PreferencesDialog({
@@ -17,11 +20,15 @@ class PreferencesDialog extends StatefulWidget {
     required this.shortcuts,
     required this.layout,
     required this.initialSection,
+    required this.autoSave,
+    required this.onAutoSaveChanged,
   });
 
   final ShortcutPreferences shortcuts;
   final LayoutPreferences layout;
   final PreferencesSection initialSection;
+  final AutoSaveSettings autoSave;
+  final Future<void> Function(AutoSaveSettings) onAutoSaveChanged;
 
   @override
   State<PreferencesDialog> createState() => _PreferencesDialogState();
@@ -31,7 +38,19 @@ class _PreferencesDialogState extends State<PreferencesDialog> {
   final _shortcutsKey = GlobalKey<ShortcutSettingsPanelState>();
   final _layoutKey = GlobalKey<LayoutSettingsPanelState>();
   late var _section = widget.initialSection;
+  late bool _autoSaveEnabled = widget.autoSave.enabled;
+  late final _interval = TextEditingController(
+    text: widget.autoSave.intervalMinutes.toString(),
+  );
+  String? _intervalError;
   bool _applying = false;
+
+  @override
+  void dispose() {
+    _interval.dispose();
+    super.dispose();
+  }
+
   String? _error;
 
   void _reset() {
@@ -40,6 +59,11 @@ class _PreferencesDialogState extends State<PreferencesDialog> {
         _shortcutsKey.currentState!.reset();
       case PreferencesSection.layout:
         _layoutKey.currentState!.reset();
+      case PreferencesSection.autoSave:
+        _autoSaveEnabled = WorkspacePreferences.autoSaveDefaults.enabled;
+        _interval.text = WorkspacePreferences.autoSaveDefaults.intervalMinutes
+            .toString();
+        _intervalError = null;
     }
     setState(() => _error = null);
   }
@@ -56,6 +80,25 @@ class _PreferencesDialogState extends State<PreferencesDialog> {
       });
       return;
     }
+    final minutes = int.tryParse(_interval.text);
+    final valid =
+        minutes != null &&
+        minutes >= 1 &&
+        minutes <= WorkspacePreferences.maxAutoSaveMinutes;
+    if (_autoSaveEnabled && !valid) {
+      setState(() {
+        _section = PreferencesSection.autoSave;
+        _intervalError = context.isChinese
+            ? '请输入 1 至 ${WorkspacePreferences.maxAutoSaveMinutes} 分钟。'
+            : 'Enter 1 to ${WorkspacePreferences.maxAutoSaveMinutes} minutes.';
+        _error = null;
+      });
+      return;
+    }
+    final autoSave = (
+      enabled: _autoSaveEnabled,
+      intervalMinutes: valid ? minutes : widget.autoSave.intervalMinutes,
+    );
     final bindings = _shortcutsKey.currentState!.bindings;
     final shortcutsChanged = AppCommand.values.any(
       (command) =>
@@ -75,6 +118,10 @@ class _PreferencesDialogState extends State<PreferencesDialog> {
       if (shortcutsChanged) {
         await widget.shortcuts.save(bindings);
       }
+      savingSection = PreferencesSection.autoSave;
+      if (autoSave != widget.autoSave) {
+        await widget.onAutoSaveChanged(autoSave);
+      }
       if (mounted) {
         Navigator.of(context).pop(shortcutsChanged);
       }
@@ -84,12 +131,18 @@ class _PreferencesDialogState extends State<PreferencesDialog> {
           _applying = false;
           _section = savingSection;
           _error = switch (savingSection) {
-            PreferencesSection.layout =>
+            PreferencesSection.layout => context.tr(
               'Could not save the layout settings. Try again.',
+            ),
             PreferencesSection.shortcuts =>
               layoutChanged
-                  ? 'Layout saved. Could not save keyboard shortcuts. Try again.'
-                  : 'Could not save keyboard shortcuts. Try again.',
+                  ? context.tr(
+                      'Layout saved. Could not save keyboard shortcuts. Try again.',
+                    )
+                  : context.tr('Could not save keyboard shortcuts. Try again.'),
+            PreferencesSection.autoSave => context.tr(
+              'Could not save the auto-save settings. Try again.',
+            ),
           };
         });
       }
@@ -101,7 +154,7 @@ class _PreferencesDialogState extends State<PreferencesDialog> {
     canPop: !_applying,
     child: AlertDialog(
       backgroundColor: AppColors.of(context).canvas,
-      title: const Text('Preferences'),
+      title: Text(context.tr('Preferences')),
       content: SizedBox(
         width: 660,
         height: 450,
@@ -109,14 +162,18 @@ class _PreferencesDialogState extends State<PreferencesDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SegmentedButton<PreferencesSection>(
-              segments: const [
+              segments: [
                 ButtonSegment(
                   value: PreferencesSection.shortcuts,
-                  label: Text('Keyboard Shortcuts'),
+                  label: Text(context.tr('Keyboard Shortcuts')),
                 ),
                 ButtonSegment(
                   value: PreferencesSection.layout,
-                  label: Text('Layout'),
+                  label: Text(context.tr('Layout')),
+                ),
+                ButtonSegment(
+                  value: PreferencesSection.autoSave,
+                  label: Text(context.tr('Auto-save')),
                 ),
               ],
               selected: {_section},
@@ -150,6 +207,54 @@ class _PreferencesDialogState extends State<PreferencesDialog> {
                       enabled: !_applying,
                     ),
                   ),
+                  ExcludeFocus(
+                    excluding: _section != PreferencesSection.autoSave,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(context.tr('Auto-save changes')),
+                          subtitle: Text(
+                            context.tr(
+                              'Automatically save changes to files you have already saved.',
+                            ),
+                          ),
+                          value: _autoSaveEnabled,
+                          onChanged: _applying
+                              ? null
+                              : (value) {
+                                  setState(() {
+                                    _autoSaveEnabled = value;
+                                    _intervalError = null;
+                                  });
+                                },
+                        ),
+                        const SizedBox(height: 16),
+                        SizedBox(
+                          width: 230,
+                          child: TextField(
+                            controller: _interval,
+                            enabled: _autoSaveEnabled && !_applying,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                            ],
+                            decoration: InputDecoration(
+                              labelText: context.tr('Save interval'),
+                              suffixText: context.tr('minutes'),
+                              errorText: _intervalError,
+                            ),
+                            onChanged: (_) {
+                              if (_intervalError != null) {
+                                setState(() => _intervalError = null);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -166,17 +271,17 @@ class _PreferencesDialogState extends State<PreferencesDialog> {
           onPressed: _applying ? null : _reset,
           child: Text(
             _section == PreferencesSection.layout
-                ? 'Reset'
-                : 'Restore Defaults',
+                ? context.tr('Reset')
+                : context.tr('Restore Defaults'),
           ),
         ),
         TextButton(
           onPressed: _applying ? null : () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(context.tr('Cancel')),
         ),
         FilledButton(
           onPressed: _applying ? null : _apply,
-          child: const Text('Apply'),
+          child: Text(context.tr('Apply')),
         ),
       ],
     ),

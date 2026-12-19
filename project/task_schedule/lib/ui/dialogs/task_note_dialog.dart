@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../model/task_details.dart';
 import 'task_note_controller.dart';
 
@@ -54,7 +55,7 @@ class _NoteDialogState extends State<_NoteDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Note'),
+      title: Text(context.tr('Note')),
       scrollable: true,
       content: SizedBox(
         width: 420,
@@ -68,31 +69,31 @@ class _NoteDialogState extends State<_NoteDialog> {
                 builder: (context, _) => Wrap(
                   children: [
                     _formatButton(
-                      'Bold',
+                      context.tr('Bold'),
                       Icons.format_bold,
                       _editor.isMarked(NoteMark.bold),
                       () => _editor.toggleMark(NoteMark.bold),
                     ),
                     _formatButton(
-                      'Italic',
+                      context.tr('Italic'),
                       Icons.format_italic,
                       _editor.isMarked(NoteMark.italic),
                       () => _editor.toggleMark(NoteMark.italic),
                     ),
                     _formatButton(
-                      'Underline',
+                      context.tr('Underline'),
                       Icons.format_underlined,
                       _editor.isMarked(NoteMark.underline),
                       () => _editor.toggleMark(NoteMark.underline),
                     ),
                     _formatButton(
-                      'Bulleted List',
+                      context.tr('Bulleted List'),
                       Icons.format_list_bulleted,
                       _editor.isList(NoteList.bullets),
                       () => _editor.toggleList(NoteList.bullets),
                     ),
                     _formatButton(
-                      'Numbered List',
+                      context.tr('Numbered List'),
                       Icons.format_list_numbered,
                       _editor.isList(NoteList.numbered),
                       () => _editor.toggleList(NoteList.numbered),
@@ -109,8 +110,8 @@ class _NoteDialogState extends State<_NoteDialog> {
               minLines: 5,
               maxLines: 10,
               keyboardType: TextInputType.multiline,
-              decoration: const InputDecoration(
-                labelText: 'Task note',
+              decoration: InputDecoration(
+                labelText: context.tr('Task note'),
                 border: OutlineInputBorder(),
               ),
             ),
@@ -120,7 +121,7 @@ class _NoteDialogState extends State<_NoteDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
+          child: Text(context.tr('Cancel')),
         ),
         FilledButton(
           onPressed: () => Navigator.pop(
@@ -130,7 +131,7 @@ class _NoteDialogState extends State<_NoteDialog> {
               noteSpans: _editor.spans,
             ),
           ),
-          child: const Text('Save'),
+          child: Text(context.tr('Save')),
         ),
       ],
     );

@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:task_schedule/model/task_details.dart';
 import 'package:task_schedule/model/task_document.dart';
+import 'package:task_schedule/services/task_file_protection.dart';
 import 'package:task_schedule/services/task_file_service.dart';
 import 'package:task_schedule/state/workspace_controller.dart';
 
@@ -20,26 +22,98 @@ void main() {
     }
   });
 
-  test('save writes UTF-8 JSON that load reads back unchanged', () async {
+  test(
+    'save compresses the document and a copied file opens unchanged',
+    () async {
+      final service = const TaskFileService();
+      final document = TaskDocument.empty();
+      document.mainTask.title = 'My Main Task';
+      final child = document.addChild(document.mainTask.id, title: 'Child')!;
+      document.addChild(child.id, title: 'Grandchild');
+
+      final path = '${tempDir.path}${Platform.pathSeparator}sample.tasks';
+      await service.save(path, document);
+
+      final raw = await File(path).readAsBytes();
+      expect(raw[7], 2);
+      expect(
+        utf8.decode(raw, allowMalformed: true),
+        isNot(contains('My Main Task')),
+      );
+
+      final copied = await File(path).copy('${tempDir.path}/copy.tasks');
+      final loaded = await service.load(copied.path);
+      expect(loaded.toJsonString(), document.toJsonString());
+      expect(
+        utf8.decode(zlib.decode(raw.sublist(40))),
+        document.toJsonString(),
+      );
+    },
+  );
+
+  test(
+    'opening a modified, truncated, or extended file reports an error',
+    () async {
+      final service = const TaskFileService();
+      final path = '${tempDir.path}/damaged.tasks';
+      final file = File(path);
+      await service.save(path, TaskDocument.empty());
+      final raw = await file.readAsBytes();
+      final modified = raw.toList()..[raw.length - 1] ^= 1;
+      for (final bytes in [
+        raw.toList()..[7] ^= 1,
+        raw.toList()..[8] ^= 1,
+        modified,
+        raw.sublist(0, raw.length - 1),
+        [...raw, 0],
+      ]) {
+        await file.writeAsBytes(bytes);
+        final workspace = WorkspaceController(fileService: service);
+        addTearDown(workspace.dispose);
+        expect(await workspace.openPath(path), isNull);
+        expect(workspace.sessions, isEmpty);
+        expect(workspace.lastError, contains('integrity check failed'));
+      }
+    },
+  );
+
+  test('saving a legacy DPAPI file converts it to version 2', () async {
     final service = const TaskFileService();
     final document = TaskDocument.empty();
-    document.mainTask.title = 'My Main Task';
-    final child = document.addChild(document.mainTask.id, title: 'Child')!;
-    document.addChild(child.id, title: 'Grandchild');
+    final file = File('${tempDir.path}/local.tasks');
+    await file.writeAsBytes(
+      protectTaskFile(utf8.encode(document.toJsonString())),
+    );
+    expect((await file.readAsBytes())[7], 1);
+    final loaded = await service.load(file.path);
+    await service.save(file.path, loaded);
+    expect((await file.readAsBytes())[7], 2);
+    expect(
+      (await service.load(file.path)).toJsonString(),
+      document.toJsonString(),
+    );
+  }, skip: !Platform.isWindows);
 
-    final path = '${tempDir.path}${Platform.pathSeparator}sample.tasks';
-    await service.save(path, document);
-
-    final raw = await File(path).readAsString(encoding: utf8);
-    expect(raw.endsWith('\n'), isTrue, reason: 'trailing newline expected');
-    expect(raw.contains('"formatVersion": 1'), isTrue);
-    expect(raw.contains('"title": "My Main Task"'), isTrue);
-    // JSON must be valid and re-parsable.
-    expect(() => jsonDecode(raw), returnsNormally);
-
-    final loaded = await service.load(path);
-    expect(loaded.toJsonString(), document.toJsonString());
-  });
+  test(
+    'legacy plaintext requires explicit import and can be resaved',
+    () async {
+      final service = const TaskFileService();
+      final document = TaskDocument.empty();
+      final file = File('${tempDir.path}/legacy.tasks');
+      final legacy = document.toJsonString();
+      await file.writeAsString(legacy);
+      final workspace = WorkspaceController(fileService: service);
+      addTearDown(workspace.dispose);
+      expect(await workspace.openPath(file.path), isNull);
+      expect(workspace.lastError, contains('Legacy Task File'));
+      final imported = await service.loadLegacy(file.path);
+      expect(imported.toJsonString(), legacy);
+      final saved = '${tempDir.path}/migrated.tasks';
+      await service.save(saved, imported);
+      expect((await service.load(saved)).toJsonString(), legacy);
+      expect(await file.readAsString(), legacy);
+    },
+  );
 
   test('opening the same file twice focuses one tab', () async {
     final service = const TaskFileService();
@@ -138,6 +212,40 @@ void main() {
     workspace.undoActive();
     expect(dependency.mainTask.title, 'Preparation');
     expect(dependency.mainTask.children, isEmpty);
+  });
+
+  test('RelTask preview details undo separately from its own tree edits', () {
+    final workspace = WorkspaceController()..newDocument();
+    addTearDown(workspace.dispose);
+    final related = workspace.addDependencyToActive()!;
+    final id = related.mainTask.id;
+    workspace.openDependency(id);
+    workspace.addChildToActive(id);
+    workspace.activate(0);
+    final details = TaskDetails(note: 'Edited in preview');
+    expect(workspace.setDetailsInActive(id, details), isTrue);
+    expect(related.mainTask.details, details);
+    workspace.undoActive();
+    expect(related.mainTask.details, TaskDetails.empty);
+    expect(related.mainTask.children, hasLength(1));
+    workspace.redoActive();
+    expect(related.mainTask.details, details);
+    workspace.activate(1);
+    workspace.undoActive();
+    expect(related.mainTask.children, isEmpty);
+    expect(related.mainTask.details, details);
+    const website = 'https://example.com/plan';
+    workspace.setDetailsInActive(id, details.copyWith(websites: [website]));
+    workspace.activate(0);
+    workspace.undoActive();
+    expect(related.mainTask.details.note, isEmpty);
+    expect(related.mainTask.details.websites, [website]);
+    workspace.activate(1);
+    workspace.undoActive();
+    expect(related.mainTask.details, TaskDetails.empty);
+    workspace.activate(0);
+    workspace.redoActive();
+    expect(related.mainTask.details, details);
   });
 
   test('saving updates the tab name and clears the dirty flag', () async {

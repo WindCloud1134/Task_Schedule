@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../app_language.dart';
 import '../../state/shortcut_preferences.dart';
 import '../app_palette.dart';
 
@@ -28,6 +29,14 @@ class ShortcutSettingsPanelState extends State<ShortcutSettingsPanel> {
   static const _cellPadding = EdgeInsets.symmetric(horizontal: 12, vertical: 8);
 
   late ShortcutBindings _draft = Map.of(widget.initialBindings);
+  // Keep older custom bindings editable, and keep the list stable until Apply.
+  late final _commands = AppCommand.values
+      .where(
+        (command) =>
+            command.defaults.isNotEmpty ||
+            (widget.initialBindings[command]?.isNotEmpty ?? false),
+      )
+      .toList();
   final _tableScroll = ScrollController();
   ShortcutBindings get bindings => Map.of(_draft);
 
@@ -45,19 +54,33 @@ class ShortcutSettingsPanelState extends State<ShortcutSettingsPanel> {
       builder: (context) => _RecordShortcutDialog(command, _draft),
     );
     if (mounted && shortcut != null) {
-      setState(() => _draft[command] = [shortcut]);
+      setState(
+        () => _draft[command] = [
+          shortcut,
+          if (command.pairsKeyboardAndMouse)
+            for (final previous in _draft[command] ?? const <ShortcutBinding>[])
+              if ((previous.key == null) != (shortcut.key == null)) previous,
+        ],
+      );
     }
   }
 
   TableRow _shortcutRow(AppCommand command, TextStyle? descriptionStyle) {
     final shortcuts = _draft[command] ?? const [];
     final label = shortcuts.isEmpty
-        ? 'Unassigned'
-        : shortcuts.map(shortcutLabel).join(' / ');
+        ? context.tr('Unassigned')
+        : shortcuts
+              .map(
+                (binding) => shortcutLabel(binding, language: context.language),
+              )
+              .join(' / ');
     final description = switch (command) {
-      AppCommand.addChild =>
-        'Add to the enclosing task box, or open a RelTask tab.',
-      AppCommand.addEntryChild => 'Add a child to the clicked entry.',
+      AppCommand.addChild => context.tr(
+        'Add a child to a box or a sibling to an entry.',
+      ),
+      AppCommand.addEntryChild => context.tr(
+        'Add a child under the selected entry.',
+      ),
       _ => null,
     };
 
@@ -68,7 +91,7 @@ class ShortcutSettingsPanelState extends State<ShortcutSettingsPanel> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(command.label),
+              Text(context.tr(command.label)),
               if (description != null)
                 Text(description, style: descriptionStyle),
             ],
@@ -98,7 +121,9 @@ class ShortcutSettingsPanelState extends State<ShortcutSettingsPanel> {
         ),
         Center(
           child: IconButton(
-            tooltip: 'Clear ${command.label}',
+            tooltip: context.isChinese
+                ? '清除${context.tr(command.label)}快捷键'
+                : 'Clear ${command.label}',
             onPressed: !widget.enabled || shortcuts.isEmpty
                 ? null
                 : () => setState(() => _draft[command] = []),
@@ -145,7 +170,7 @@ class ShortcutSettingsPanelState extends State<ShortcutSettingsPanel> {
                         child: Semantics(
                           header: true,
                           child: Text(
-                            label,
+                            context.tr(label),
                             style: headerStyle,
                             textAlign: label == 'Clear'
                                 ? TextAlign.center
@@ -177,7 +202,7 @@ class ShortcutSettingsPanelState extends State<ShortcutSettingsPanel> {
                           verticalInside: divider,
                         ),
                         children: [
-                          for (final command in AppCommand.values)
+                          for (final command in _commands)
                             _shortcutRow(command, descriptionStyle),
                         ],
                       ),
@@ -196,7 +221,9 @@ class ShortcutSettingsPanelState extends State<ShortcutSettingsPanel> {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const Text('Select a shortcut to record a key or mouse combination.'),
+      Text(
+        context.tr('Select a shortcut to record a key or mouse combination.'),
+      ),
       const SizedBox(height: 12),
       Expanded(child: _shortcutTable(context)),
     ],
@@ -264,16 +291,17 @@ class _RecordShortcutDialogState extends State<_RecordShortcutDialog> {
     if (!isAssignableShortcut(shortcut)) {
       setState(
         () => _error = shortcut.button != null
-            ? 'Hold Ctrl or Alt while clicking.'
-            : 'Use Ctrl or Alt with a key, F1–F12, or Delete.',
+            ? context.tr('Hold Ctrl or Alt while clicking.')
+            : context.tr('Use Ctrl or Alt with a key, F1–F12, or Delete.'),
       );
       return;
     }
     for (final entry in widget.bindings.entries) {
       if (entry.key != widget.command && entry.value.contains(shortcut)) {
         setState(
-          () => _error =
-              '${shortcutLabel(shortcut)} is assigned to ${entry.key.label}.',
+          () => _error = context.isChinese
+              ? '${shortcutLabel(shortcut, language: context.language)} 已分配给「${context.tr(entry.key.label)}」。'
+              : '${shortcutLabel(shortcut)} is assigned to ${entry.key.label}.',
         );
         return;
       }
@@ -286,7 +314,7 @@ class _RecordShortcutDialogState extends State<_RecordShortcutDialog> {
     final colors = AppColors.of(context);
     return AlertDialog(
       backgroundColor: colors.canvas,
-      title: Text(widget.command.label),
+      title: Text(context.tr(widget.command.label)),
       content: Focus(
         autofocus: true,
         onKeyEvent: _onKey,
@@ -306,8 +334,10 @@ class _RecordShortcutDialogState extends State<_RecordShortcutDialog> {
                     color: colors.entryFill,
                     border: Border.all(color: colors.toolbarBorder),
                   ),
-                  child: const Text(
-                    'Press a key combination, or hold Ctrl or Alt and click here. Press Esc to cancel.',
+                  child: Text(
+                    context.tr(
+                      'Press a key combination, or hold Ctrl or Alt and click here. Press Esc to cancel.',
+                    ),
                   ),
                 ),
               ),
@@ -323,7 +353,7 @@ class _RecordShortcutDialogState extends State<_RecordShortcutDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(context.tr('Cancel')),
         ),
       ],
     );

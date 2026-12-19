@@ -35,12 +35,12 @@ abstract final class AppTypography {
     final colors = preset.colors;
     final base = ThemeData(
       useMaterial3: true,
-      brightness: Brightness.light,
+      brightness: preset.brightness,
       fontFamily: family,
       colorScheme:
           ColorScheme.fromSeed(
             seedColor: colors.selection,
-            brightness: Brightness.light,
+            brightness: preset.brightness,
           ).copyWith(
             surface: colors.surface,
             onSurface: colors.entryText,

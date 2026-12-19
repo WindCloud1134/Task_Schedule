@@ -153,9 +153,7 @@ void main() {
     expect(find.text('Focus'), findsNothing);
   });
 
-  testWidgets('Alt+Left focuses each parent up to the main task', (
-    tester,
-  ) async {
+  testWidgets('Alt+Up focuses each parent up to the main task', (tester) async {
     final session = workspace.active!;
     final document = session.document;
     final root = document.mainTask;
@@ -169,7 +167,7 @@ void main() {
 
     Future<void> focusParent() async {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
       await tester.pumpAndSettle();
     }

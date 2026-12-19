@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
+import '../app_language.dart';
 import '../services/user_preferences.dart';
 
 enum ShortcutMouseButton {
@@ -90,6 +91,7 @@ enum AppCommand {
   fitCanvas('Fit to Canvas', []),
   hideEmptyCounts('Toggle Empty Subtask Counts', []),
   importExcel('Import Excel…', []),
+  importLegacyTask('Import Legacy Task File…', []),
   exportSvg('Export SVG…', []),
   exportExcel('Export Excel…', []),
   recentFiles('Recent Files…', []),
@@ -101,10 +103,24 @@ enum AppCommand {
     ShortcutBinding.key(LogicalKeyboardKey.keyZ, control: true, shift: true),
   ]),
   rename('Rename Task', [ShortcutBinding.key(LogicalKeyboardKey.f2)]),
+  copyTask('Copy Task Only', [
+    ShortcutBinding.key(LogicalKeyboardKey.keyC, control: true),
+  ]),
+  copySubtree('Copy with Subtasks', [
+    ShortcutBinding.key(LogicalKeyboardKey.keyC, control: true, shift: true),
+  ]),
+  pasteTask('Paste as Subtask', [
+    ShortcutBinding.key(LogicalKeyboardKey.keyV, control: true),
+  ]),
+  quickStatus('Quick Status…', [
+    ShortcutBinding.key(LogicalKeyboardKey.keyE, control: true),
+  ]),
   addChild('Add Child', [
+    ShortcutBinding.key(LogicalKeyboardKey.enter, control: true),
     ShortcutBinding.mouse(ShortcutMouseButton.left, control: true),
   ]),
   addEntryChild('Add Child to Subtask Entry', [
+    ShortcutBinding.key(LogicalKeyboardKey.enter, alt: true),
     ShortcutBinding.mouse(ShortcutMouseButton.left, alt: true),
   ]),
   addDependency('Add RelTask', [
@@ -115,6 +131,15 @@ enum AppCommand {
   ]),
   focusTask('Focus Task', [ShortcutBinding.key(LogicalKeyboardKey.f6)]),
   focusParentTask('Focus Parent Task', [
+    ShortcutBinding.key(LogicalKeyboardKey.arrowUp, alt: true),
+  ]),
+  expandTask('Expand Task', [
+    ShortcutBinding.key(LogicalKeyboardKey.arrowRight, control: true),
+  ]),
+  collapseTask('Collapse Task', [
+    ShortcutBinding.key(LogicalKeyboardKey.arrowLeft, control: true),
+  ]),
+  focusToolbar('Focus Task Toolbar', [
     ShortcutBinding.key(LogicalKeyboardKey.arrowLeft, alt: true),
   ]),
   zoomIn('Zoom In', [
@@ -139,6 +164,9 @@ enum AppCommand {
 
   final String label;
   final List<ShortcutBinding> defaults;
+
+  bool get pairsKeyboardAndMouse =>
+      this == AppCommand.addChild || this == AppCommand.addEntryChild;
 }
 
 typedef ShortcutBindings = Map<AppCommand, List<ShortcutBinding>>;
@@ -147,11 +175,20 @@ ShortcutBindings defaultShortcuts() => <AppCommand, List<ShortcutBinding>>{
   for (final command in AppCommand.values) command: command.defaults,
 };
 
-String shortcutLabel(ShortcutBinding shortcut) => <String>[
+String shortcutLabel(
+  ShortcutBinding shortcut, {
+  AppLanguage language = AppLanguage.english,
+}) => <String>[
   if (shortcut.control) 'Ctrl',
   if (shortcut.alt) 'Alt',
   if (shortcut.shift) 'Shift',
-  shortcut.key?.keyLabel ?? shortcut.button!.label,
+  switch (shortcut.key) {
+    LogicalKeyboardKey.arrowUp => '↑',
+    LogicalKeyboardKey.arrowDown => '↓',
+    LogicalKeyboardKey.arrowLeft => '←',
+    LogicalKeyboardKey.arrowRight => '→',
+    final key => key?.keyLabel ?? language.translate(shortcut.button!.label),
+  },
 ].join('+');
 
 bool isShortcutModifier(LogicalKeyboardKey key) {
@@ -200,6 +237,9 @@ class ShortcutPreferences {
       ShortcutBinding.key(LogicalKeyboardKey.enter, control: true, shift: true),
     ],
     AppCommand.deleteSelected: [ShortcutBinding.key(LogicalKeyboardKey.delete)],
+    AppCommand.focusParentTask: [
+      ShortcutBinding.key(LogicalKeyboardKey.arrowLeft, alt: true),
+    ],
   };
 
   static Future<ShortcutPreferences> openForCurrentUser() async {
@@ -230,6 +270,21 @@ class ShortcutPreferences {
             bindings[command] = parsed.where(assigned.add).toList();
           }
         }
+        // Older mouse customizations predate the two Enter shortcuts. Give
+        // explicit bindings priority and leave deliberately cleared rows empty.
+        if (json['version'] == null || json['version'] == 2) {
+          for (final entry in bindings.entries) {
+            if (entry.key.pairsKeyboardAndMouse &&
+                entry.value.isNotEmpty &&
+                entry.value.every((binding) => binding.button != null)) {
+              entry.value.addAll(
+                entry.key.defaults.where(
+                  (binding) => binding.key != null && assigned.add(binding),
+                ),
+              );
+            }
+          }
+        }
       }
     } on FileSystemException {
       // A first launch or an inaccessible preferences file uses the defaults.
@@ -251,7 +306,7 @@ class ShortcutPreferences {
     final file = this.file;
     if (file != null) {
       final json = <String, Object>{
-        'version': 2,
+        'version': 3,
         for (final entry in bindings.entries)
           if (!listEquals(entry.value, entry.key.defaults))
             entry.key.name: [

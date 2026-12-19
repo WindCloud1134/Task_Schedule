@@ -4,6 +4,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../app_language.dart';
 import '../../state/shortcut_preferences.dart';
 import '../../state/workspace_controller.dart';
 import '../app_palette.dart';
@@ -14,10 +15,12 @@ class AppMenuBar extends StatelessWidget {
     super.key,
     required this.bindings,
     required this.onCommand,
+    required this.onLanguage,
   });
 
   final ShortcutBindings bindings;
   final ValueChanged<AppCommand> onCommand;
+  final ValueChanged<AppLanguage> onLanguage;
 
   static const _style = TextStyle(fontSize: 13);
   static const _itemButtonStyle = ButtonStyle(
@@ -31,21 +34,22 @@ class AppMenuBar extends StatelessWidget {
     return MenuBar(
       style: const MenuStyle(
         elevation: WidgetStatePropertyAll<double>(0),
-        padding: WidgetStatePropertyAll<EdgeInsets>(
-          EdgeInsets.symmetric(horizontal: 4),
-        ),
+        padding: WidgetStatePropertyAll<EdgeInsets>(EdgeInsets.zero),
         backgroundColor: WidgetStatePropertyAll<Color>(Colors.transparent),
       ),
       children: [
-        _menu('File', [
+        _menu(context.tr('File'), [
           _command(AppCommand.newFile),
           _command(AppCommand.open),
           _command(AppCommand.recentFiles),
           _command(AppCommand.restoreWorkspace),
           _command(AppCommand.recoverDrafts),
           _command(AppCommand.save),
-          _menu('Import', [_command(AppCommand.importExcel, label: 'Excel…')]),
-          _menu('Export', [
+          _menu(context.tr('Import'), [
+            _command(AppCommand.importExcel, label: 'Excel…'),
+            _command(AppCommand.importLegacyTask, label: 'Legacy Task File…'),
+          ]),
+          _menu(context.tr('Export'), [
             _command(AppCommand.exportSvg, label: 'SVG…'),
             _command(AppCommand.exportExcel, label: 'Excel…'),
           ]),
@@ -53,17 +57,22 @@ class AppMenuBar extends StatelessWidget {
           const Divider(height: 1),
           _command(AppCommand.exit),
         ]),
-        _menu('Edit', [
+        _menu(context.tr('Edit'), [
           _command(AppCommand.findTask),
           _command(AppCommand.undo),
           _command(AppCommand.redo),
           const Divider(height: 1),
+          _command(AppCommand.copyTask),
+          _command(AppCommand.copySubtree),
+          _command(AppCommand.pasteTask),
+          const Divider(height: 1),
           _command(AppCommand.addChild),
           _command(AppCommand.addDependency),
           _command(AppCommand.rename),
+          _command(AppCommand.quickStatus),
           _command(AppCommand.deleteSelected),
         ]),
-        _menu('View', [
+        _menu(context.tr('View'), [
           _command(AppCommand.focusTask),
           _command(AppCommand.previousTab),
           _command(AppCommand.nextTab),
@@ -83,7 +92,7 @@ class AppMenuBar extends StatelessWidget {
                 builder: (context, workspace, _) {
                   final zoom = workspace.active?.zoom ?? 1.0;
                   return Text(
-                    'Zoom: ${(zoom * 100).round()}%',
+                    '${context.tr('Zoom')}: ${(zoom * 100).round()}%',
                     style: _style.copyWith(
                       color: AppColors.of(context).entrySubText,
                     ),
@@ -98,16 +107,32 @@ class AppMenuBar extends StatelessWidget {
             padding: WidgetStatePropertyAll<EdgeInsets>(EdgeInsets.zero),
           ),
           onPressed: () => onCommand(AppCommand.theme),
-          child: _menuLabel('Theme'),
+          child: _menuLabel(context.tr('Theme')),
         ),
-        _menu('Settings', [_command(AppCommand.shortcuts)]),
-        _menu('Help', [
-          const MenuItemButton(
+        _menu(context.tr('Settings'), [
+          _command(AppCommand.shortcuts),
+          _menu(context.tr('Language'), [
+            for (final language in AppLanguage.values)
+              MenuItemButton(
+                style: _itemButtonStyle,
+                onPressed: () => onLanguage(language),
+                leadingIcon: SizedBox.square(
+                  dimension: 18,
+                  child: language == context.language
+                      ? const Icon(Icons.check, size: 18)
+                      : null,
+                ),
+                child: Text(language.nameInLanguage, style: _style),
+              ),
+          ]),
+        ]),
+        _menu(context.tr('Help'), [
+          MenuItemButton(
             style: _itemButtonStyle,
             onPressed: null,
             child: SizedBox(
               width: 230,
-              child: Text('About Task Schedule', style: _style),
+              child: Text(context.tr('About Task Schedule'), style: _style),
             ),
           ),
         ]),
@@ -136,10 +161,12 @@ class AppMenuBar extends StatelessWidget {
           width: 230,
           child: Row(
             children: [
-              Expanded(child: Text(label ?? command.label, style: _style)),
+              Expanded(
+                child: Text(context.tr(label ?? command.label), style: _style),
+              ),
               if (shortcut != null)
                 Text(
-                  shortcutLabel(shortcut),
+                  shortcutLabel(shortcut, language: context.language),
                   style: _style.copyWith(
                     color: AppColors.of(context).entrySubText,
                   ),

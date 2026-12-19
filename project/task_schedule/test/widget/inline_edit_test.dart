@@ -82,11 +82,13 @@ void main() {
     await copy();
     expect(clipboard, 'Prep');
     expect(field, findsOneWidget);
+    expect(workspace.hasCopiedTask, isFalse);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     await copy();
     expect(clipboard, 'Prep');
     expect(field, findsNothing);
+    expect(workspace.hasCopiedTask, isTrue);
     expect(session.dirty, isFalse);
   }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 
@@ -257,7 +259,7 @@ void main() {
     final renderBox = tester.renderObject<RenderBox>(drawing);
     final titleAreas = {
       document.mainTask.id: layout.boxes.first.titleRect(layout.metrics),
-      child.id: layout.entriesById[child.id]!.titleTextRect(layout.metrics),
+      child.id: layout.entriesById[child.id]!.titleRect,
     };
 
     for (final MapEntry(key: id, value: area) in titleAreas.entries) {
@@ -310,45 +312,55 @@ void main() {
     }
   });
 
-  testWidgets('reopening a tall box title is not blocked by the toolbar', (
-    tester,
-  ) async {
-    final session = workspace.active!;
-    final document = session.document;
-    final main = document.mainTask;
-    for (var i = 0; i < 24; i++) {
-      document.addChild(main.id);
-    }
-    await pumpApp(tester);
-    session.select(main.id, edit: true);
-    await tester.pumpAndSettle();
-    final field = find.byType(TextField);
-    await tester.enterText(field, 'Renamed tall task');
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pumpAndSettle();
-    expect(field, findsNothing);
+  testWidgets(
+    'Home reveals a tall box title below the fixed toolbar for editing',
+    (tester) async {
+      final session = workspace.active!;
+      final document = session.document;
+      final main = document.mainTask;
+      for (var i = 0; i < 24; i++) {
+        document.addChild(main.id);
+      }
+      await pumpApp(tester);
+      session.select(main.id, edit: true);
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'Renamed tall task');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
 
-    final drawing = find.byWidgetPredicate(
-      (widget) => widget is CustomPaint && widget.painter is OutlinePainter,
-    );
-    final layout =
-        (tester.widget<CustomPaint>(drawing).painter! as OutlinePainter).layout;
-    final renderBox = tester.renderObject<RenderBox>(drawing);
-    final viewport = tester.getRect(find.byType(OutlineCanvas));
-    final vertical = tester
-        .stateList<ScrollableState>(find.byType(Scrollable))
-        .map((state) => state.position)
-        .firstWhere((position) => position.axis == Axis.vertical);
-    final box = layout.boxes.first;
-    final shift = renderBox.localToGlobal(box.rect.topLeft).dy - viewport.top;
-    vertical.jumpTo(vertical.pixels + shift);
-    await tester.pumpAndSettle();
+      final drawing = find.byWidgetPredicate(
+        (widget) => widget is CustomPaint && widget.painter is OutlinePainter,
+      );
+      final layout =
+          (tester.widget<CustomPaint>(drawing).painter! as OutlinePainter)
+              .layout;
+      final renderBox = tester.renderObject<RenderBox>(drawing);
+      final viewport = tester.getRect(find.byType(OutlineCanvas));
+      final vertical = tester
+          .stateList<ScrollableState>(find.byType(Scrollable))
+          .map((state) => state.position)
+          .firstWhere((position) => position.axis == Axis.vertical);
+      final box = layout.boxes.first;
+      final shift = renderBox.localToGlobal(box.rect.topLeft).dy - viewport.top;
+      vertical.jumpTo(vertical.pixels + shift);
+      await tester.pumpAndSettle();
 
-    final point = renderBox.localToGlobal(box.titleRect(layout.metrics).center);
-    await tester.tapAt(point, kind: PointerDeviceKind.mouse);
-    await tester.pump(const Duration(milliseconds: 50));
-    await tester.tapAt(point, kind: PointerDeviceKind.mouse);
-    await tester.pumpAndSettle();
-    expect(field, findsOneWidget);
-  });
+      await tester.sendKeyEvent(LogicalKeyboardKey.home);
+      await tester.pumpAndSettle();
+      final point = renderBox.localToGlobal(
+        box.titleRect(layout.metrics).center,
+      );
+      expect(
+        point.dy,
+        greaterThan(tester.getRect(find.byTooltip('Note')).bottom),
+      );
+      await tester.tapAt(point, kind: PointerDeviceKind.mouse);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(point, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(field, findsOneWidget);
+    },
+  );
 }

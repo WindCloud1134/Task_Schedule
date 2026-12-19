@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -10,6 +11,7 @@ import '../model/task_document.dart';
 import '../model/task_details.dart';
 import '../model/task_node.dart';
 import '../services/task_file_service.dart';
+import '../services/task_file_protection.dart';
 import 'document_session.dart';
 import 'workspace_preferences.dart';
 
@@ -21,10 +23,106 @@ class WorkspaceController extends ChangeNotifier {
   WorkspaceController({
     this.fileService = const TaskFileService(),
     WorkspacePreferences? preferences,
-  }) : preferences = preferences ?? WorkspacePreferences();
+  }) : preferences = preferences ?? WorkspacePreferences() {
+    _startAutoSaveTimer();
+  }
 
   final WorkspacePreferences preferences;
+  // Shared by tabs, independent of the system text clipboard and undo history.
+  TaskNode? _copiedTask;
+  bool get hasCopiedTask => _copiedTask != null;
+
+  void copyTask(String id, {required bool includeSubtasks}) {
+    final task = active?.document.locate(id)?.node;
+    if (task == null) return;
+    _copiedTask = includeSubtasks
+        ? task.deepCopy()
+        : task.copyWith(collapsed: true, children: []);
+    notifyListeners();
+  }
+
+  TaskNode? pasteTask(String parentId) {
+    final snapshot = _copiedTask;
+    if (snapshot == null) return null;
+    return editActive(
+      'Paste Task',
+      (document) => document.pasteTask(parentId, snapshot),
+    );
+  }
+
   Timer? _draftTimer;
+  Timer? _autoSaveTimer;
+  Future<void>? _autoSaveRun;
+  int _autoSavePauses = 0;
+  bool _disposed = false;
+  final _autoSaveErrors = <OpenTaskFile, String>{};
+
+  String? get autoSaveError =>
+      preferences.autoSave.enabled ? _autoSaveErrors.values.firstOrNull : null;
+
+  Future<void> configureAutoSave(AutoSaveSettings settings) async {
+    final previous = preferences.autoSave;
+    if (settings == previous) return;
+    await whileAutoSavePaused(() async {
+      preferences.autoSave = settings;
+      try {
+        await preferences.persist(reportError: true);
+      } on IOException {
+        preferences.autoSave = previous;
+        rethrow;
+      }
+      if (!settings.enabled) _autoSaveErrors.clear();
+      if (!_disposed) {
+        _startAutoSaveTimer();
+        notifyListeners();
+      }
+    });
+  }
+
+  void _startAutoSaveTimer() {
+    _autoSaveTimer?.cancel();
+    final settings = preferences.autoSave;
+    if (settings.enabled) {
+      _autoSaveTimer = Timer.periodic(
+        Duration(minutes: settings.intervalMinutes),
+        (_) {
+          if (_autoSavePauses > 0 || _autoSaveRun != null) return;
+          _autoSaveRun = _saveDirtyFiles().whenComplete(
+            () => _autoSaveRun = null,
+          );
+        },
+      );
+    }
+  }
+
+  Future<void> _saveDirtyFiles() async {
+    final files = {for (final session in _sessions) session.file};
+    for (final file in files) {
+      if (_disposed || _autoSavePauses > 0) return;
+      if (file.path == null ||
+          !file.dirty ||
+          _pendingSaves.containsKey(file) ||
+          !_sessions.any((session) => identical(session.file, file)) ||
+          _sessions.any(
+            (session) => identical(session.file, file) && session.editing,
+          )) {
+        continue;
+      }
+      await _queueSave(file, automatic: true);
+    }
+  }
+
+  // Finish any write already in progress before offering to discard changes.
+  Future<T> whileAutoSavePaused<T>(Future<T> Function() operation) async {
+    _autoSavePauses++;
+    try {
+      final running = _autoSaveRun;
+      if (running != null) await running;
+      return await operation();
+    } finally {
+      _autoSavePauses--;
+    }
+  }
 
   @override
   void notifyListeners() {
@@ -37,6 +135,8 @@ class WorkspaceController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _autoSaveTimer?.cancel();
     _draftTimer?.cancel();
     for (final session in _sessions) {
       session.dispose();
@@ -62,20 +162,32 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> recoverDrafts() async {
-    final recovered = <Map<String, dynamic>>[];
+    Map<String, dynamic>? recovered;
     for (final draft in preferences.recoveryDrafts) {
-      final raw = draft['document'];
-      if (raw is! Map<String, dynamic>) continue;
       try {
-        final document = TaskDocument.fromJson(raw);
-        _openTask(OpenTaskFile(document, null, dirty: true), document);
-        recovered.add(draft);
-      } on FormatException {
-        lastError = 'A recovery draft could not be opened.';
+        final protected = draft['protectedDocument'];
+        final TaskDocument document;
+        if (protected is String) {
+          document = TaskDocument.parse(
+            utf8.decode(unprotectTaskFile(base64Decode(protected))),
+          );
+        } else if (draft['document'] case final Map<String, dynamic> legacy) {
+          document = TaskDocument.fromJson(legacy);
+        } else {
+          continue;
+        }
+        // Older versions could leave drafts for several files. Recover one
+        // per request and keep the rest available for later.
+        importDocument(document);
+        recovered = draft;
+        break;
+      } on FormatException catch (error) {
+        lastError = 'A recovery draft could not be opened: ${error.message}';
       }
     }
+    if (recovered == null) return;
     _draftTimer?.cancel();
-    preferences.recoveryDrafts.removeWhere(recovered.contains);
+    preferences.recoveryDrafts.remove(recovered);
     await _writeDrafts();
   }
 
@@ -109,32 +221,58 @@ class WorkspaceController extends ChangeNotifier {
   /// The most recent error message for the UI to show, if any.
   String? lastError;
 
-  /// Creates an empty tab.
-  DocumentSession newDocument() {
-    final session = DocumentSession.untitled();
-    _addSession(session);
-    return session;
-  }
+  /// The caller confirms unsaved changes before replacing the window.
+  DocumentSession newDocument({String title = 'Main Task'}) =>
+      _replaceFile(OpenTaskFile(TaskDocument.empty(title: title), null));
 
-  /// Imports a new unsaved document without replacing any existing tab.
   DocumentSession importDocument(TaskDocument document) =>
-      _openTask(OpenTaskFile(document, null, dirty: true), document);
+      _replaceFile(OpenTaskFile(document, null, dirty: true));
 
-  /// Opens the file's root task, reusing its shared state when already open.
-  Future<DocumentSession?> openPath(String path) async {
-    final normalized = _normalize(path);
-    final existing = _fileAtPath(normalized);
-    if (existing != null) {
-      return _openTask(existing, existing.root);
+  DocumentSession _replaceFile(OpenTaskFile file, {bool restoreViews = false}) {
+    for (final session in _sessions) {
+      session.dispose();
     }
-    final document = await _loadDocument(path);
-    if (document == null) {
-      return null;
-    }
-    // An overlapping open may have registered this file while it was read.
-    final file = _fileAtPath(normalized) ?? OpenTaskFile(document, path);
-    return _openTask(file, file.root);
+    _sessions.clear();
+    _activeIndex = -1;
+    _autoSaveErrors.clear();
+    if (restoreViews) _restoreViews(file);
+    if (_sessions.isEmpty) return _openTask(file, file.root);
+    preferences.recordPath(file.path);
+    notifyListeners();
+    return active!;
   }
+
+  /// Interactive opens reload the root, including when reopening the same path.
+  Future<DocumentSession?> openPath(
+    String path, {
+    Future<bool> Function()? confirmReplace,
+    bool restoreViews = false,
+  }) => whileAutoSavePaused(() async {
+    if (confirmReplace == null && !restoreViews) {
+      final existing = _fileAtPath(_normalize(path));
+      if (existing != null) return _openTask(existing, existing.root);
+    }
+    while (!_disposed) {
+      if (confirmReplace == null) {
+        if (hasUnsavedChanges || active?.editing == true) return null;
+      } else if (!await confirmReplace()) {
+        return null;
+      }
+      final previous = active?.file;
+      final revision = previous?.revision;
+      // Read after saving so reopening the current path sees the latest edits.
+      final document = await _loadDocument(path);
+      if (_disposed || document == null || !identical(active?.file, previous)) {
+        return null;
+      }
+      if (active?.editing == true || previous?.revision != revision) continue;
+      return _replaceFile(
+        OpenTaskFile(document, path),
+        restoreViews: restoreViews,
+      );
+    }
+    return null;
+  });
 
   Future<TaskDocument?> _loadDocument(String path) async {
     try {
@@ -156,8 +294,13 @@ class WorkspaceController extends ChangeNotifier {
     return _openTask(session.file, dependency);
   }
 
-  DocumentSession showTaskTree(OpenTaskFile file, TaskDocument document) =>
-      _openTask(file, document);
+  DocumentSession showTaskTree(OpenTaskFile file, TaskDocument document) {
+    if (!identical(active?.file, file) ||
+        !file.root.containsMainTask(document)) {
+      throw StateError('Task does not belong to the current file.');
+    }
+    return _openTask(file, document);
+  }
 
   DocumentSession _openTask(OpenTaskFile file, TaskDocument document) {
     preferences.recordPath(file.path);
@@ -191,62 +334,58 @@ class WorkspaceController extends ChangeNotifier {
       return null;
     }
 
-    while (await confirmReplace()) {
-      final confirmedRevisions = {
-        for (final session in _sessions) session.file: session.file.revision,
-      };
-      // Read after confirmation so reopening the current file includes any
-      // changes the user just chose to save.
-      final document = await _loadDocument(path);
-      if (document == null) {
-        return null;
-      }
-      if (_sessions.any(
-        (session) =>
-            session.dirty &&
-            confirmedRevisions[session.file] != session.file.revision,
-      )) {
-        continue;
-      }
-      for (final session in _sessions) {
-        session.dispose();
-      }
-      _sessions.clear();
-      return _openTask(OpenTaskFile(document, path), document);
-    }
-    return null;
+    return openPath(path, confirmReplace: confirmReplace);
   }
 
-  Future<void> restoreLastSession() async {
-    final savedTabs = preferences.tabs;
-    DocumentSession? selected;
-    for (var index = 0; index < savedTabs.length; index++) {
-      final tab = savedTabs[index];
-      final path = tab['path'];
+  Future<void> restoreLastSession({
+    Future<bool> Function()? confirmReplace,
+  }) async {
+    final saved = preferences.tabs;
+    if (saved.isEmpty) return;
+    // Older sessions can contain multiple files. Only restore the active one.
+    final index = preferences.activeIndex ?? 0;
+    final path = saved[index >= 0 && index < saved.length ? index : 0]['path'];
+    if (path is! String) return;
+    await openPath(path, confirmReplace: confirmReplace, restoreViews: true);
+  }
+
+  void _restoreViews(OpenTaskFile file) {
+    final path = _normalize(file.path!);
+    final seen = <String>{};
+    for (final (index, tab) in preferences.tabs.indexed) {
       final treeId = tab['tree'];
-      if (path is! String || treeId is! String) continue;
-      final existing = _fileAtPath(_normalize(path));
-      final root = existing?.root ?? await _loadDocument(path);
-      if (root == null) continue;
-      final tree = root.findTaskTree(treeId);
+      final tabPath = tab['path'];
+      if (treeId is! String ||
+          tabPath is! String ||
+          _normalize(tabPath) != path ||
+          !seen.add(treeId)) {
+        continue;
+      }
+      final tree = file.root.findTaskTree(treeId);
       if (tree == null) continue;
-      final session = showTaskTree(existing ?? OpenTaskFile(root, path), tree);
+      final session = DocumentSession.forTask(file: file, document: tree);
       session.canvasCenter = WorkspacePreferences.readCenter(tab);
       if (tab['zoom'] case final num zoom when zoom.isFinite) {
         session.setZoom(zoom.toDouble());
       }
-      if (index == preferences.activeIndex) selected = session;
+      _sessions.add(session);
+      if (index == preferences.activeIndex || _activeIndex < 0) {
+        _activeIndex = _sessions.length - 1;
+      }
     }
-    if (selected != null) activate(_sessions.indexOf(selected));
   }
 
   /// Saves the entire backing file, regardless of which tab requested it.
-  Future<SaveOutcome> save(DocumentSession session) async {
-    final file = session.file;
+  Future<SaveOutcome> save(DocumentSession session) => _queueSave(session.file);
+
+  Future<SaveOutcome> _queueSave(
+    OpenTaskFile file, {
+    bool automatic = false,
+  }) async {
     final pending = _pendingSaves[file];
     final request = pending == null
-        ? _save(file)
-        : pending.then((_) => _save(file));
+        ? _save(file, automatic: automatic)
+        : pending.then((_) => _save(file, automatic: automatic));
     _pendingSaves[file] = request;
     try {
       return await request;
@@ -271,10 +410,13 @@ class WorkspaceController extends ChangeNotifier {
     return true;
   }
 
-  Future<SaveOutcome> _save(OpenTaskFile file) async {
+  Future<SaveOutcome> _save(
+    OpenTaskFile file, {
+    required bool automatic,
+  }) async {
     var path = file.path;
     try {
-      path ??= await fileService.pickSavePath();
+      if (!automatic) path ??= await fileService.pickSavePath();
       if (path == null) {
         return SaveOutcome.cancelled;
       }
@@ -285,12 +427,20 @@ class WorkspaceController extends ChangeNotifier {
       final revision = file.revision;
       await fileService.save(path, file.root.copy());
       file.markSaved(path, revision);
-      preferences.recordPath(path);
-      notifyListeners();
+      _autoSaveErrors.remove(file);
+      if (!_disposed) {
+        if (!automatic) preferences.recordPath(path);
+        notifyListeners();
+      }
       return SaveOutcome.saved;
     } on Object catch (error) {
-      lastError = 'Could not save "${path ?? 'Untitled'}": $error';
-      notifyListeners();
+      final message = 'Could not save "${path ?? 'Untitled'}": $error';
+      if (automatic) {
+        _autoSaveErrors[file] = 'Auto-save failed. $message';
+      } else {
+        lastError = message;
+      }
+      if (!_disposed) notifyListeners();
       return SaveOutcome.failed;
     }
   }
@@ -314,6 +464,7 @@ class WorkspaceController extends ChangeNotifier {
       return false;
     }
     _sessions.removeAt(index);
+    if (isLastTabForFile(session)) _autoSaveErrors.remove(session.file);
     session.dispose();
     if (_sessions.isEmpty) {
       _activeIndex = -1;
@@ -389,6 +540,7 @@ extension WorkspaceDocumentAccess on WorkspaceController {
     String label,
     T? Function(TaskDocument document) action, {
     TaskDocument? renamedDependency,
+    TaskDocument? detailsDependency,
   }) {
     final session = active;
     if (session == null) {
@@ -398,6 +550,7 @@ extension WorkspaceDocumentAccess on WorkspaceController {
       label,
       () => action(session.document),
       renamedDependency: renamedDependency,
+      detailsDependency: detailsDependency,
     );
     if (result == null) {
       refresh();
@@ -440,18 +593,21 @@ extension WorkspaceDocumentAccess on WorkspaceController {
   }
 
   /// Adds a child to [parentId] in the active document.
-  TaskNode? addChildToActive(String parentId) {
+  TaskNode? addChildToActive(String parentId, {String title = 'New Task'}) {
     return editActive('Add Task', (document) {
       if (!document.canAddChild(parentId)) {
         return null;
       }
-      return document.addChild(parentId);
+      return document.addChild(parentId, title: title);
     });
   }
 
   /// Adds a RelTask to the active main task's left-hand column.
-  TaskDocument? addDependencyToActive() =>
-      editActive('Add RelTask', (document) => document.addDependency());
+  TaskDocument? addDependencyToActive({String title = 'New RelTask'}) =>
+      editActive(
+        'Add RelTask',
+        (document) => document.addDependency(title: title),
+      );
 
   /// Deletes [nodeId] and its subtree in the active document.
   bool deleteFromActive(String nodeId) {
@@ -470,14 +626,16 @@ extension WorkspaceDocumentAccess on WorkspaceController {
   }
 
   bool setDetailsInActive(String id, TaskDetails details) {
-    final node = activeDocument?.locate(id)?.node;
+    final document = activeDocument;
+    final dependency = document?.dependencyById(id);
+    final node = dependency?.mainTask ?? document?.locate(id)?.node;
     if (node == null || node.details == details) {
       return false;
     }
     return editActive('Edit Task Details', (_) {
           node.details = details;
           return true;
-        }) ==
+        }, detailsDependency: dependency) ==
         true;
   }
 

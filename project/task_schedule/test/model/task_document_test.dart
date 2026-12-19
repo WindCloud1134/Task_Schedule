@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:task_schedule/model/task_document.dart';
+import 'package:task_schedule/model/task_details.dart';
 import 'package:task_schedule/model/task_node.dart';
 
 TaskDocument _documentWithChildren(int count) {
@@ -22,6 +23,73 @@ TaskDocument _documentWithChain(int depth) {
 }
 
 void main() {
+  test('pasted subtrees retain settings and have independent identities', () {
+    final doc = TaskDocument.empty();
+    final source = doc.addChild(doc.mainTask.id, title: 'Review')!
+      ..status = TaskStatus.inProgress
+      ..statusScope = TaskStatusScope.allDescendants
+      ..statusFollowsTime = true
+      ..start = DateTime(2000, 3, 1)
+      ..startPrecision = TaskTimePrecision.date
+      ..details = TaskDetails(
+        note: 'Checklist',
+        owner: 'Alex',
+        fileLinks: ['work'],
+      );
+    final child = doc.addChild(source.id, title: 'QA')!;
+    source.collapsed = true;
+    final target = doc.addChild(doc.mainTask.id)!;
+    final first = doc.pasteTask(target.id, source);
+    final second = doc.pasteTask(target.id, source);
+    expect(target.collapsed, isFalse);
+    expect(target.children, [first, second]);
+    expect(first.collapsed, isTrue);
+    expect(first.status, source.status);
+    expect(first.statusScope, source.statusScope);
+    expect(first.statusFollowsTime, isTrue);
+    expect(first.start, source.start);
+    expect(first.startPrecision, TaskTimePrecision.date);
+    expect(first.details.toJson(), source.details.toJson());
+    expect({
+      for (final task in [source, first, second]) ...[
+        task.id,
+        task.children.single.id,
+      ],
+    }, hasLength(6));
+    first.children.single.title = 'Changed';
+    expect(child.title, 'QA');
+    expect(second.children.single.title, 'QA');
+  });
+
+  test(
+    'paste checks capacity, full depth and inherited time before inserting',
+    () {
+      final source = _documentWithChain(1).mainTask;
+      final full = _documentWithChildren(kMaxChildren);
+      final deep = _documentWithChain(kMaxDepth - 1);
+      var target = deep.mainTask;
+      while (target.children.isNotEmpty) {
+        target = target.children.single;
+      }
+      final timed = _documentWithChain(1);
+      timed.mainTask.start = DateTime(2000, 2, 1);
+      source.children.single.start = DateTime(2000, 1, 2);
+      for (final (doc, parent) in [
+        (full, full.mainTask),
+        (deep, target),
+        (timed, timed.mainTask.children.single),
+      ]) {
+        final before = doc.mainTask.toJson();
+        expect(
+          () => doc.edit('Paste Task', () => doc.pasteTask(parent.id, source)),
+          throwsA(isA<TaskLimitException>()),
+        );
+        expect(doc.mainTask.toJson(), before);
+        expect(doc.canUndo, isFalse);
+      }
+    },
+  );
+
   test(
     'moving rejects descendant destinations and incompatible time ranges',
     () {

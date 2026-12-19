@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../app_palette.dart';
 import '../theme_preferences.dart';
 
@@ -44,7 +45,7 @@ class _ThemeSettingsDialogState extends State<ThemeSettingsDialog> {
     return PopScope(
       canPop: !_saving,
       child: AlertDialog(
-        title: const Text('Theme'),
+        title: Text(context.tr('Theme')),
         scrollable: true,
         content: SizedBox(
           width: 350,
@@ -64,11 +65,11 @@ class _ThemeSettingsDialogState extends State<ThemeSettingsDialog> {
                     for (final preset in AppThemePreset.values)
                       RadioListTile<AppThemePreset>(
                         value: preset,
-                        title: Text(preset.label),
+                        title: Text(context.tr(preset.label)),
                         enabled: !_saving,
                         contentPadding: EdgeInsets.zero,
                         subtitle: preset == AppThemePreset.indigo
-                            ? const Text('Default')
+                            ? Text(context.tr('Default'))
                             : null,
                         secondary: _PaletteSwatches(colors: preset.colors),
                       ),
@@ -77,7 +78,7 @@ class _ThemeSettingsDialogState extends State<ThemeSettingsDialog> {
               ),
               if (_saveFailed)
                 Text(
-                  'Could not save the theme. Try again.',
+                  context.tr('Could not save the theme. Try again.'),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
             ],
@@ -86,11 +87,11 @@ class _ThemeSettingsDialogState extends State<ThemeSettingsDialog> {
         actions: [
           TextButton(
             onPressed: _saving ? null : () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
+            child: Text(context.tr('Cancel')),
           ),
           FilledButton(
             onPressed: _saving ? null : _apply,
-            child: const Text('Apply'),
+            child: Text(context.tr('Apply')),
           ),
         ],
       ),

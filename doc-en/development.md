@@ -1,13 +1,76 @@
 # Development Guide
 
+## From source to a Windows x64 installer
+
+### 1. Set up the build environment
+
+Run the commands in PowerShell on an x64 Windows machine. Start in the repository root, which contains `project/` and `installers/`.
+
+- Install the Flutter SDK and add its `bin` directory to `PATH`. The verified toolchain is Flutter **3.47.9** with Dart **3.13.7**. Check the Dart SDK constraint in [pubspec.yaml](../project/task_schedule/pubspec.yaml) when selecting a different Flutter version.
+- Install **Visual Studio 2022** with **Desktop development with C++**, including MSVC v143 x64/x86 build tools, a Windows SDK, and C++ CMake tools. The MSI also needs the x64 **Microsoft.VC143.CRT** files from the Visual Studio installation. [Flutter Windows setup](https://docs.flutter.dev/platform-integration/windows/setup)
+- Install **Windows Python 3.12** with the `py` launcher for packaging. The build script uses `msilib`. If you installed Python without the launcher, run its 3.12 `python.exe` directly in place of `py -3.12`.
+
+```powershell
+flutter --version
+flutter doctor -v
+py -3.12 -c "import msilib"
+```
+
+In `flutter doctor -v`, verify the Windows and Visual Studio sections. A deprecation warning from the Python check is expected if the import succeeds.
+
+### 2. Install dependencies, test, and compile
+
+For a release, set `version:` in `project/task_schedule/pubspec.yaml` before building so the app and MSI use the same version. For an upgrade release, increment the major, minor, or patch number. Windows Installer compares those three numbers.
+
+```powershell
+Push-Location project/task_schedule
+flutter pub get
+flutter analyze
+flutter test
+flutter build windows --release
+Pop-Location
+```
+
+Run each line in order and resolve any errors before proceeding to packaging. `flutter pub get` resolves project dependencies. `flutter analyze` and `flutter test` run static analysis and tests. The last command builds the x64 Release output on an x64 host.
+
+The executable is `project/task_schedule/build/windows/x64/runner/Release/task_schedule.exe`. It needs the DLLs and `data/` folder alongside it. For development, enter `project/task_schedule` and run `flutter run -d windows`. Press `r` for hot reload, `R` for hot restart, or `q` to quit. For a separate debug build, use `flutter build windows --debug`. Close any running Task Schedule window before rebuilding if the executable is locked.
+
+### 3. Build the MSI
+
+From the repository root, locate the x64 Visual C++ runtime in Visual Studio 2022. If you already know its path, set `$crt` to the directory containing `msvcp140.dll`, `vcruntime140.dll`, and `vcruntime140_1.dll`.
+
+```powershell
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vs) { throw 'Visual Studio 2022 C++ tools not found.' }
+
+$crt = Get-ChildItem (Join-Path $vs 'VC\Redist\MSVC') -Directory |
+    Where-Object { $_.Name -match '^\d+(\.\d+)+$' } |
+    Sort-Object { [version]$_.Name } -Descending |
+    ForEach-Object { Join-Path $_.FullName 'x64\Microsoft.VC143.CRT' } |
+    Where-Object { Test-Path (Join-Path $_ 'vcruntime140_1.dll') } |
+    Select-Object -First 1
+if (-not $crt) { throw 'The x64 Microsoft.VC143.CRT directory was not found.' }
+
+py -3.12 installers/windows/build_msi.py --crt-dir $crt
+```
+
+The packaging script bundles the Release files and runtime DLLs into `installers/windows/Task-Schedule-<version>+<build>-windows-x64.msi`. Pass `--output-dir` to write to another directory on the same drive as the repository.
+
+### 4. Verify the installer
+
+1. Run the MSI on a test Windows account and choose a custom folder. Only the Start menu option should be selected on a fresh install. Test desktop only, Start menu only, both, and neither. Verify that only the selected shortcuts appear. With neither selected, launch `task_schedule.exe` from the installation folder. On upgrade, check that the wizard recalls the previous choices and removes shortcuts you deselect.
+2. In File Explorer, right-click a `.tasks` file and choose **Open in Task Schedule**. Repeat with the app already running to verify that the existing window opens the file.
+3. For an upgrade release, install over the previous version and check that only the new version remains registered. Uninstall from Windows **Installed apps** and check that the shortcuts and right-click command are removed and that your project files are still present.
+
 ## Coding Standards
 
 - For C++, follow the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
 - For C, use both the [Linux Kernel Coding Style](https://docs.kernel.org/process/coding-style.html) and the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
 - For other languages, use their official style guides or comparable conventions.
 - Dart code follows `dart format` and the default `flutter_lints` rules.
-- Use English throughout the application project, including comments, string literals, and UI copy.
-  - This includes built-in dialogs such as `showDatePicker`. Configure `localizationsDelegates` and `locale: Locale('en')` in `MaterialApp` to keep dialogs in English on systems set to Chinese.
+- Maintain interface translations in `lib/app_language.dart`. Use `context.tr` for static labels. Keep user data and Excel template fields unchanged.
+  - `ThemePreferences` stores the theme and language in `appearance.json`. Valid language tags are `en` and `zh-CN`. Missing or invalid values fall back to English. `MaterialApp` applies the selected locale to built-in Flutter dialogs.
 
 ## Project Conventions
 
@@ -18,7 +81,7 @@
 - State management
   - Use `provider` and `ChangeNotifier`.
   - The model layer is pure Dart with no Flutter dependency. It handles trees, validation, serialization, and undo history.
-  - Each tab has its own session object with a file path, document tree, undo stack, and dirty flag. Application state tracks the list of tabs and the active tab.
+  - All tabs in a window share one `OpenTaskFile`, including its path and save state. Each `DocumentSession` displays one task tree and tracks its own selection, zoom and view position. Replacing the file disposes all previous tabs.
 - Third-party packages used in `pubspec.yaml`
 
 | Package | Version | Purpose |
@@ -27,60 +90,18 @@
 | `file_selector` | ^1.1.0 | Open and Save dialogs |
 | `uuid` | ^4.6.0 | UUID v4 |
 | `window_manager` | **0.5.2 (pinned)** | Default and minimum window sizes, window title |
-| `win32` | ^6.4.0 | Included for potential future use |
+| `win32` | ^6.4.0 | Windows DPAPI for local recovery drafts and legacy encrypted files |
 
   - Version 0.5.2 of `window_manager` has been verified for this project. Version 0.6.0 moved to `nativeapi`, which brings in a set of FFI dependencies.
   - The single-instance behavior calls the Win32 API directly from `windows/runner/main.cpp` using `CreateMutexW`, `FindWindowW`, and `ShowWindow`/`SetForegroundWindow`. See [Windows Environment Adaptations](#windows-environment-adaptations).
-  - The current code does not reference the `win32` package. Remove it if a later phase no longer needs it.
 - Version control
   - The Git repository was initialized at `E:\Task_Schedule`. The `.gitignore` covers Flutter build output, `sketch map/.$*` backups, and manual verification files (`_*.png` and `_*.tasks`).
-- Common commands
-  - Run all commands from **the Flutter project directory**, `E:\Task_Schedule\project\task_schedule`. The repository root does not contain `pubspec.yaml`.
-  - Fetch dependencies after the first checkout or a branch change.
-
-```bash
-flutter pub get
-```
-
-  - **Run in development mode (recommended).** This builds and starts the app, keeps the terminal session active, and supports hot reload.
-
-```bash
-flutter run -d windows
-```
-
-    - The first build takes about 10–30 seconds. Subsequent hot reloads are quick.
-    - Press `r` to hot reload, `R` to hot restart, `q` to quit, or `d` to detach and leave the app running.
-    - The window opens centered at 1280×800 and starts unmaximized. Subsequent launches focus the existing window.
-    - The terminal line `A Dart VM Service on Windows is available at: http://127.0.0.1:<port>/` gives the DevTools address for troubleshooting UI issues.
-  - **Build the executable.**
-
-```bash
-flutter build windows            # Release build
-flutter build windows --debug    # Debug build, equivalent to the output used by flutter run
-```
-
-    - Output: `build\windows\x64\runner\Release\task_schedule.exe` or `...\Debug\task_schedule.exe`.
-    - The executable depends on the DLLs and `data\` directory beside it. Distribute the entire `runner\<configuration>` directory.
-    - Double-clicking the executable starts the app with the same behavior as `flutter run`. Pass a file path to open it directly, for example `task_schedule.exe "D:\work\a.tasks"`.
-  - **Analyze and test.**
-
-```bash
-flutter analyze                  # Static analysis, must pass before merging
-flutter test                     # Run all tests
-flutter test test/ui/outline_layout_test.dart   # Run one test file
-dart format lib test             # Apply repository formatting
-```
-
-  - Troubleshooting
-    - **Blank white window.** The Windows runner defaults to software rendering. An already running instance can keep its original rendering mode, so close that window before trying another launch.
-    - **Build reports a file in use.** Close the app or stop the existing process before rebuilding: `powershell -Command "Get-Process task_schedule -ErrorAction SilentlyContinue | Stop-Process -Force"`.
-    - **`flutter run` reports `The log reader stopped unexpectedly`.** This usually means the single-instance logic exited because an app window was already open. Close the existing window and retry.
 - Tests
   - Use `flutter test`.
+  - Run `flutter test test/ui/outline_layout_test.dart` for a single test file and `dart format lib test` to format the code.
   - Unit tests cover JSON round trips, the limits of 32 children and 8 levels, 64-character title length and 32-character wrapping, collapse on creation and expansion on child addition, add/insert/delete, undo and redo, and layout including collapse, sibling subtree spacing, and wrapped row heights.
   - Widget tests cover basic actions such as creation, addition, deletion, and renaming, plus inline edit keys, canvas scroll behavior and scrollbar placement, and initial focus on open.
   - `flutter analyze` must pass before merging.
-  - Recorded status: all 170 tests passed and `flutter analyze` reported no issues.
 - Source layout implemented in phase one
 
 ```
@@ -126,5 +147,6 @@ project/task_schedule/windows/runner/
     - Phase one changed startup from maximized to centered at 1280×800 and removed the `maximize()` call. Preserve the call order if window size and position are restored in a later phase.
   - **Single instance** (`windows/runner/main.cpp` and `flutter_window.cpp`)
     - Use the named mutex `Local\TaskSchedule.SingleInstance`. A second instance sends `WM_APP+1` to the running window and exits.
-    - Find the running window by its class name `FLUTTER_RUNNER_WIN32_WINDOW` alone. After the first frame, its title changes to `Task Schedule - <filename>`. An exact search for `Task Schedule` would miss the running window and allow another process to start.
+    - Find the running window using the application-specific class name `TASK_SCHEDULE_FLUTTER_WINDOW`. The window title includes the name of the current file.
     - `FlutterWindow::MessageHandler` handles `WM_APP+1` by restoring a minimized window and calling `SetForegroundWindow`. The second instance also tries to activate the window once. The running instance retries in the message handler because a background process may be denied foreground activation.
+    - The second instance sends file paths via `WM_COPYDATA`. The running window opens those files.

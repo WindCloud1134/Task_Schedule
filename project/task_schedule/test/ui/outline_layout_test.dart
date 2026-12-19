@@ -67,6 +67,46 @@ void main() {
       );
     });
 
+    test('RelTask previews use the same dimensions as task headers', () {
+      for (final metrics in [
+        const OutlineMetrics(),
+        const OutlineMetrics(boxWidth: 180),
+      ]) {
+        final related = node(
+          'rel',
+          'Related Task',
+          children: [node('child', 'Child')],
+        );
+        final long = node('long', 'W' * kMaxTitleLength);
+        final layout = computeOutlineLayout(
+          node('main', 'Main'),
+          metrics: metrics,
+          measureText: fakeMeasure,
+          dependencies: [related, long],
+        );
+        final normal = layout.boxes.single.rect;
+        final shortPreview = layout.dependencies.first.rect;
+        expect(shortPreview.width, closeTo(normal.width, 0.001));
+        expect(shortPreview.height, closeTo(normal.height, 0.001));
+        final longTask = computeOutlineLayout(
+          long,
+          metrics: metrics,
+          measureText: fakeMeasure,
+        );
+        final preview = layout.dependencies.last;
+        final longBox = longTask.boxes.single.rect;
+        expect(preview.rect.width, closeTo(longBox.width, 0.001));
+        expect(preview.rect.height, closeTo(longBox.height, 0.001));
+        expect(preview.rect.right, closeTo(shortPreview.right, 0.001));
+        expect(
+          preview.titleRect(metrics).height,
+          greaterThanOrEqualTo(
+            preview.titleLines.length * metrics.titleLineHeight,
+          ),
+        );
+      }
+    });
+
     test(
       'dependency previews form a centred column clear of the task tree',
       () {
@@ -624,9 +664,18 @@ void main() {
     expect(hit.left, greaterThan(entry.rect.left));
   });
 
-  test('every row reserves a caption line, even with no children', () {
+  test('entry titles use the full row when there is no visible caption', () {
+    final dated = node('dated', 'Dated')..start = DateTime(2026, 12, 10);
     final layout = computeOutlineLayout(
-      node('main', 'Main', children: [node('leaf', 'Leaf')]),
+      node(
+        'main',
+        'Main',
+        children: [
+          node('leaf', 'Leaf'),
+          dated,
+          node('parent', 'Parent', children: [node('child', 'Child')]),
+        ],
+      ),
       measureText: fakeMeasure,
     );
     final entry = layout.entriesById['leaf']!;
@@ -640,7 +689,25 @@ void main() {
         0.001,
       ),
     );
-    expect(entry.node.children, isEmpty);
+    expect(
+      entry.titleTextRect(metrics).center.dy,
+      lessThan(entry.rect.center.dy),
+    );
+    expect(
+      entry.titleTextRect(metrics, hideEmptyCounts: true).center.dy,
+      entry.rect.center.dy,
+    );
+    for (final id in ['dated', 'parent']) {
+      final withCaption = layout.entriesById[id]!;
+      expect(
+        withCaption.titleTextRect(metrics, hideEmptyCounts: true),
+        withCaption.titleTextRect(metrics),
+      );
+      expect(
+        withCaption.titleTextRect(metrics, showMetadata: false).center.dy,
+        withCaption.rect.center.dy,
+      );
+    }
   });
 
   group('Title wrapping in layout', () {

@@ -131,6 +131,12 @@ void main() {
       colors.taskOverdue,
     );
     final untimed = layout.boxesById['untimed']!.rect;
+    final unsetBox = layout.boxesById['untimed']!.statusRect.center;
+    final unsetEntry = layout.entriesById['untimed']!.statusRect.center;
+    for (var dx = -8; dx <= 8; dx++) {
+      expect(at(unsetBox + Offset(dx.toDouble(), 0)), colors.subTaskFill);
+      expect(at(unsetEntry + Offset(dx.toDouble(), 0)), colors.entryFill);
+    }
     expect(at(untimed.topLeft + const Offset(26, 2)), colors.subTaskFill);
     expect(at(untimed.topLeft + const Offset(34, 10)), colors.subTaskFill);
     final linked = layout.boxesById['linked']!;

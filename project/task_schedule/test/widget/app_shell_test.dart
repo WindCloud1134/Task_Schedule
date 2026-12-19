@@ -1,11 +1,16 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:task_schedule/model/task_document.dart';
+import 'package:task_schedule/services/task_export.dart';
 import 'package:task_schedule/services/task_file_service.dart';
 import 'package:task_schedule/state/workspace_controller.dart';
 import 'package:task_schedule/ui/shell/app_shell.dart';
+import 'package:task_schedule/ui/shell/file_drop_area.dart';
 
 Widget _app(WorkspaceController workspace, {Future<void> Function()? onExit}) {
   return ChangeNotifierProvider<WorkspaceController>.value(
@@ -30,6 +35,7 @@ class _MemoryFileService extends TaskFileService {
   String? openPath;
   String? path;
   TaskDocument? saved;
+  bool failSave = false;
 
   @override
   Future<String?> pickOpenPath() async => openPath;
@@ -49,12 +55,130 @@ class _MemoryFileService extends TaskFileService {
 
   @override
   Future<void> save(String path, TaskDocument document) async {
+    if (failSave) throw TaskFileException('Write failed');
     saved = document;
     documents[path] = document;
   }
 }
 
 void main() {
+  Future<void> drag(
+    WidgetTester tester,
+    String method,
+    Offset point, [
+    List<String> paths = const [],
+  ]) async {
+    final pixel = point * tester.view.devicePixelRatio;
+    final reply = await tester.binding.defaultBinaryMessenger
+        .handlePlatformMessage(
+          'task_schedule/file_drop',
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall(
+              method,
+              method == 'leave'
+                  ? null
+                  : [pixel.dx.round(), pixel.dy.round(), paths],
+            ),
+          ),
+          null,
+        );
+    const StandardMethodCodec().decodeEnvelope(reply!);
+  }
+
+  testWidgets('only the content area accepts drops, including with no tabs', (
+    tester,
+  ) async {
+    final service = _MemoryFileService()
+      ..documents['plan.tasks'] = TaskDocument.empty();
+    final workspace = WorkspaceController(fileService: service);
+    addTearDown(workspace.dispose);
+    await tester.pumpWidget(_app(workspace));
+    await tester.pumpAndSettle();
+    final area = tester.getRect(find.byType(FileDropArea));
+    final hint = find.text('Drop one file here');
+    for (final point in [
+      area.topCenter - const Offset(0, 3),
+      area.bottomCenter + const Offset(0, 3),
+    ]) {
+      await drag(tester, 'hover', area.center);
+      await tester.pump();
+      expect(hint, findsOneWidget);
+      await drag(tester, 'drop', point, ['plan.tasks']);
+      await tester.pumpAndSettle();
+      expect(hint, findsNothing);
+      expect(workspace.sessions, isEmpty);
+    }
+    await drag(tester, 'hover', area.center);
+    await tester.pump();
+    await drag(tester, 'leave', Offset.zero);
+    await tester.pump();
+    expect(hint, findsNothing);
+    await drag(tester, 'drop', area.center, ['plan.tasks']);
+    await tester.pumpAndSettle();
+    expect(workspace.sessions.single.filePath, 'plan.tasks');
+  });
+
+  testWidgets(
+    'a task file and then an Excel plan each replace the complete window',
+    (tester) async {
+      final workspace = WorkspaceController()..newDocument();
+      addTearDown(workspace.dispose);
+      final related = workspace.activeDocument!.addDependency();
+      workspace.openDependency(related.mainTask.id);
+      await tester.pumpWidget(_app(workspace));
+      await tester.pumpAndSettle();
+      final center = tester.getCenter(find.byType(FileDropArea));
+      final folder = Directory.systemTemp.createTempSync('task-drop-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final tasks = '${folder.path}/项目 1.TASKS';
+      final excel = '${folder.path}/计划.XLSX';
+      final plan = TaskDocument.empty()..mainTask.title = 'From Excel';
+      await tester.runAsync(() async {
+        await workspace.fileService.save(tasks, TaskDocument.empty());
+        await File(excel).writeAsBytes(encodeTaskExcel(plan));
+        await drag(tester, 'drop', center, [tasks]);
+      });
+      await tester.pumpAndSettle();
+      expect(workspace.sessions.single.filePath, tasks);
+      expect(workspace.active!.dirty, isFalse);
+      await tester.runAsync(() => drag(tester, 'drop', center, [excel]));
+      await tester.pumpAndSettle();
+      expect(workspace.sessions, hasLength(1));
+      expect(workspace.active!.filePath, isNull);
+      expect(workspace.active!.dirty, isTrue);
+      expect(workspace.activeDocument!.mainTask.title, 'From Excel');
+    },
+  );
+
+  testWidgets(
+    'a multi-file drop is rejected without replacing the current file',
+    (tester) async {
+      final service = _MemoryFileService()
+        ..documents['ok.tasks'] = TaskDocument.empty();
+      final workspace = WorkspaceController(fileService: service);
+      final original = workspace.newDocument()..markDirty();
+      addTearDown(workspace.dispose);
+      await tester.pumpWidget(_app(workspace));
+      final center = tester.getCenter(find.byType(FileDropArea));
+      final result = drag(tester, 'drop', center, [
+        'bad.tasks',
+        'file.txt',
+        'ok.tasks',
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('Open one file at a time'), findsOneWidget);
+      expect(workspace.sessions.single, same(original));
+      expect(original.dirty, isTrue);
+      await drag(tester, 'hover', center);
+      await tester.pump();
+      expect(find.text('Drop one file here'), findsNothing);
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await result;
+      expect(workspace.lastError, isNull);
+    },
+  );
+
   late WorkspaceController workspace;
 
   setUp(() {
@@ -67,7 +191,6 @@ void main() {
     ) async {
       final dependency = workspace.addDependencyToActive()!;
       workspace.openDependency(dependency.mainTask.id);
-      workspace.newDocument();
       var exits = 0;
       await tester.pumpWidget(
         _app(
@@ -85,7 +208,7 @@ void main() {
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(exits, 0);
-      expect(workspace.sessions, hasLength(3));
+      expect(workspace.sessions, hasLength(2));
       expect(workspace.hasUnsavedChanges, isTrue);
 
       await _requestWindowClose(tester);
@@ -183,11 +306,75 @@ void main() {
     }
 
     testWidgets(
+      'dropping a file commits the edit, prompts once and replaces only on success',
+      (tester) async {
+        final related = opening.addDependencyToActive()!;
+        final tab = opening.openDependency(related.mainTask.id)!;
+        final original = opening.sessions;
+        await tester.pumpWidget(_app(opening));
+        await tester.pumpAndSettle();
+        tab.select(related.mainTask.id, edit: true);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Keep my changes');
+        final center = tester.getCenter(find.byType(FileDropArea));
+        Future<void> choose(String action) async {
+          final result = drag(tester, 'drop', center, [targetPath]);
+          await tester.pumpAndSettle();
+          expect(find.text('Unsaved changes'), findsOneWidget);
+          await tester.tap(find.text(action));
+          await tester.pumpAndSettle();
+          if (files.failSave) {
+            expect(find.textContaining('Write failed'), findsOneWidget);
+            await tester.tap(find.text('OK'));
+            await tester.pumpAndSettle();
+          }
+          await result;
+        }
+
+        await choose('Cancel');
+        expect(opening.sessions, original);
+        expect(opening.active, same(tab));
+        expect(tab.document.mainTask.title, 'Keep my changes');
+        files.path = 'edited.tasks';
+        files.failSave = true;
+        await choose('Save');
+        expect(opening.sessions, original);
+        expect(tab.dirty, isTrue);
+        files.failSave = false;
+        await choose('Save');
+        expect(
+          files.saved!.dependencies.single.mainTask.title,
+          'Keep my changes',
+        );
+        expect(opening.sessions.single.filePath, targetPath);
+        expect(opening.activeDocument!.mainTask.title, 'Loaded root');
+      },
+    );
+
+    testWidgets('Explorer activation replaces the window after confirmation', (
+      tester,
+    ) async {
+      final requests = StreamController<List<String>>();
+      addTearDown(requests.close);
+      opening.active!.markDirty();
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: opening,
+          child: MaterialApp(home: AppShell(openRequests: requests.stream)),
+        ),
+      );
+      requests.add([targetPath]);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Don't Save"));
+      await tester.pumpAndSettle();
+      expect(opening.sessions.single.filePath, targetPath);
+    });
+
+    testWidgets(
       'prompts once for a shared dirty file before replacing all tabs',
       (tester) async {
         final dependency = opening.addDependencyToActive()!;
         opening.openDependency(dependency.mainTask.id);
-        opening.newDocument();
         final original = opening.sessions;
         await tester.pumpWidget(_app(opening));
         await tester.pumpAndSettle();
@@ -325,15 +512,18 @@ void main() {
       expect(workspace.active!.document.mainTask.title, 'Main Task');
     });
 
-    testWidgets('new document opens a second tab', (tester) async {
+    testWidgets('new document replaces the previous file', (tester) async {
       await tester.pumpWidget(_app(workspace));
       await tester.pumpAndSettle();
 
-      workspace.newDocument();
+      final original = workspace.active;
+      await tester.tap(find.text('File'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('New'));
       await tester.pumpAndSettle();
 
-      expect(workspace.sessions, hasLength(2));
-      expect(find.text('Untitled'), findsNWidgets(2));
+      expect(workspace.sessions.single, isNot(same(original)));
+      expect(find.text('Untitled'), findsOneWidget);
     });
 
     testWidgets('closing a clean tab removes it without a prompt', (
@@ -342,7 +532,8 @@ void main() {
       await tester.pumpWidget(_app(workspace));
       await tester.pumpAndSettle();
 
-      workspace.newDocument();
+      final related = workspace.activeDocument!.addDependency();
+      workspace.openDependency(related.mainTask.id);
       await tester.pumpAndSettle();
       final second = workspace.sessions[1];
       workspace.close(second);
